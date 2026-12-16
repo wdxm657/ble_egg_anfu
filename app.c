@@ -33,6 +33,7 @@
 #include "app_ultrasonic.h"
 #include "app_led.h"
 #include "app_input.h"
+#include "app_motor.h"
 #include "app_adc_mon.h"
 #include "adc.h"
 
@@ -262,9 +263,8 @@ static void app_request_deep_sleep(void)
 
         gpio_write(GPIO_SOC_SWITCH, 0);
         gpio_setup_up_down_resistor(GPIO_SOC_SWITCH, PM_PIN_PULLDOWN_100K);
-        gpio_write(GPIO_HAL_SWITCH, 0);
-        gpio_write(GPIO_PB7, 0);
-        gpio_write(GPIO_PB6, 0);
+        gpio_write(GPIO_HAL_SWITCH, 1);
+        app_motor_stop();
         gpio_write(GPIO_BAT_AD_EN, 0);
 
         LOG_D("deep sleep no conn");
@@ -698,17 +698,9 @@ _attribute_no_inline_ void user_init_normal(void)
     gpio_set_func(GPIO_HAL_SWITCH, PC1_FUNC);
     gpio_set_output_en(GPIO_HAL_SWITCH, 1);
     gpio_set_input_en(GPIO_HAL_SWITCH, 0);
-    gpio_write(GPIO_HAL_SWITCH, 1);                         // 霍尔器件电源默认开启
+    gpio_write(GPIO_HAL_SWITCH, 0);                         // 霍尔器件电源默认开启
 
-    gpio_set_func(GPIO_PB7, PB7_FUNC);
-    gpio_set_output_en(GPIO_PB7, 1);
-    gpio_set_input_en(GPIO_PB7, 0);
-    gpio_write(GPIO_PB7, 0);                                // 电机正向默认关闭
-
-    gpio_set_func(GPIO_PB6, PB6_FUNC);
-    gpio_set_output_en(GPIO_PB6, 1);
-    gpio_set_input_en(GPIO_PB6, 0);
-    gpio_write(GPIO_PB6, 0);                                // 电机反向默认关闭
+    app_motor_init();
 
     gpio_set_func(GPIO_BAT_AD_EN, PB0_FUNC);
     gpio_set_output_en(GPIO_BAT_AD_EN, 1);
@@ -1118,8 +1110,8 @@ void main_loop(void)
     /* 广播门控：SOC 串口通信建立成功后开启广播，15s 超时则重启 */
     app_adv_gate_check();
 
-    app_input_poll();
     app_adc_mon_poll();
+    app_input_poll();
     /* The first SOC handshake ends the startup indication. Later heartbeat
      * loss is not a new boot. */
     app_led_poll(!g_adv_enabled, app_get_power_state(),

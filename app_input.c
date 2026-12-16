@@ -12,6 +12,9 @@
 #include "app_config.h"
 #include "app_input.h"
 #include "app_ctrl.h"
+#include "app_adc_mon.h"
+
+extern u8 customCtrlLogCCC[2];
 
 /* 去抖参数 */
 #define POLL_INTERVAL_US   10000u   /* 10ms 采样一次 */
@@ -25,9 +28,9 @@ typedef struct
     u8 cnt;         /* 连续一致计数器 */
 } debounce_t;
 
-// static debounce_t s_charge;     /* PB7: 充电状态 */
-// static debounce_t s_usb;        /* PD0: USB 插入 */
 static debounce_t s_key;        /* PA7: 按键 */
+static debounce_t s_hall;       /* PC2: Hall input; report electrical level. */
+static u8 s_hall_reported, s_usb_reported;
 
 static u32 s_poll_tick;
 
@@ -41,7 +44,8 @@ static void debounce_update(debounce_t *d, u8 raw, const char *name)
     }
     if (++d->cnt >= DEBOUNCE_SAMPLES)
     {
-        BLE_LOG_D("[INPUT] %s: %d -> %d", name, d->stable, raw);
+        if (name)
+            BLE_LOG_D("[INPUT] %s: %d -> %d", name, d->stable, raw);
         d->stable = raw;
         d->cnt    = 0;
     }
@@ -50,14 +54,18 @@ static void debounce_update(debounce_t *d, u8 raw, const char *name)
 void app_input_init(void)
 {
     /* 硬件 GPIO 已在 app.c user_init_normal 中初始化 */
-    // s_charge.stable = gpio_read(GPIO_CHARGE_STATE);
-    // s_usb.stable    = gpio_read(USB_DET);
     s_key.stable    = gpio_read(GPIO_KEY);
+    s_hall.stable   = gpio_read(GPIO_HALL_IN);
+    s_hall_reported = s_usb_reported = 0xff;
     s_poll_tick     = 0;
 }
 
 void app_input_poll(void)
 {
+    u8 report = g_ble_connected && (customCtrlLogCCC[0] & 1);
+    if (!report)
+        s_hall_reported = s_usb_reported = 0xff;
+
     u32 now = clock_time();
     if (s_poll_tick == 0)
     {
@@ -69,9 +77,19 @@ void app_input_poll(void)
     }
     s_poll_tick = now;
 
-    // debounce_update(&s_charge, gpio_read(GPIO_CHARGE_STATE), "CHARGE");
-    // debounce_update(&s_usb,    gpio_read(USB_DET),          "USB_DET");
     debounce_update(&s_key,    gpio_read(GPIO_KEY),         "KEY");
+    debounce_update(&s_hall,   gpio_read(GPIO_HALL_IN),     NULL);
+    if (report && s_hall_reported != s_hall.stable)
+    {
+        s_hall_reported = s_hall.stable;
+        BLE_LOG_D("[HALL] PC2=%d", s_hall_reported);
+    }
+    u8 usb = app_adc_mon_is_usb_det();
+    if (report && s_usb_reported != usb)
+    {
+        s_usb_reported = usb;
+        BLE_LOG_D("[USB] %s", usb ? "plugged" : "unplugged");
+    }
 }
 
 // u8 app_input_is_charging(void)

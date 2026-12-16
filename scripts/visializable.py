@@ -58,6 +58,7 @@ CTRL_CMD_ULTRA_EMIT_OFF = 0x66
 CTRL_CMD_ULTRA_POWER = 0x67
 CTRL_CMD_ULTRA_RGB1 = 0x68
 CTRL_CMD_ULTRA_RGB2 = 0x69
+CTRL_CMD_MOTOR_SET = 0x6A
 CTRL_CMD_FACTORY_RESET = 0x50
 CTRL_CMD_TEXT_CHUNK = 0x40
 
@@ -103,6 +104,7 @@ CMD_NAME = {
     CTRL_CMD_ULTRA_POWER: "ULTRA_POWER",
     CTRL_CMD_ULTRA_RGB1: "ULTRA_RGB1",
     CTRL_CMD_ULTRA_RGB2: "ULTRA_RGB2",
+    CTRL_CMD_MOTOR_SET: "MOTOR_SET",
     CTRL_CMD_FACTORY_RESET: "FACTORY_RESET",
     CTRL_CMD_TEXT_CHUNK: "TEXT_CHUNK",
 }
@@ -290,7 +292,7 @@ class BleController:
 
     def send_cmd(self, cmd_id: int, payload: bytes, desc: str) -> None:
         epoch = None
-        if CTRL_CMD_ULTRA_SET_25K <= cmd_id <= CTRL_CMD_ULTRA_RGB2:
+        if CTRL_CMD_ULTRA_SET_25K <= cmd_id <= CTRL_CMD_MOTOR_SET:
             epoch = self._conn_epoch
             if not self.connected:
                 self._log("[ULTRA] 请先连接设备")
@@ -788,6 +790,14 @@ class MainWindow(QtWidgets.QWidget):
         bu.addWidget(hint, 6, 0, 1, 3)
         grid.addWidget(box_ultra, 0, 3)
 
+        box_motor = QtWidgets.QGroupBox("电机 BLE 调试")
+        motor = QtWidgets.QGridLayout(box_motor)
+        for column, (label, direction) in enumerate((("正转", 1), ("反转", 2), ("停止", 0))):
+            button = QtWidgets.QPushButton(label)
+            button.clicked.connect(lambda _=False, d=direction, t=label: self._send_motor(d, t))
+            motor.addWidget(button, 0, column)
+        grid.addWidget(box_motor, 1, 3)
+
         # 安抚模式
         box_mode = QtWidgets.QGroupBox("安抚模式接口")
         b3 = QtWidgets.QGridLayout(box_mode)
@@ -905,6 +915,9 @@ class MainWindow(QtWidgets.QWidget):
 
     def _send(self, cmd: int, payload: bytes, desc: str) -> None:
         self.ctrl.send_cmd(cmd, payload, desc)
+
+    def _send_motor(self, direction: int, label: str) -> None:
+        self._send(CTRL_CMD_MOTOR_SET, bytes((direction,)), f"电机{label}")
 
     def _update_ultra_light(self) -> None:
         enabled = self.ultra_light_mode.currentIndex() != 0

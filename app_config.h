@@ -158,7 +158,7 @@ enum{
 	#define	GPIO_ULT_SWITCH         GPIO_PD0  // 输出 超声波电源开关 默认高电平
 	#define PD0_FUNC				AS_GPIO
 	#define PD0_OUTPUT_ENABLE		1
-	#define	GPIO_HAL_SWITCH         GPIO_PC1  // 输出 霍尔器件开关 默认高电平
+	#define	GPIO_HAL_SWITCH         GPIO_PC1  // 输出 霍尔器件开关 默认低电平
 	#define PC1_FUNC				AS_GPIO
 	#define PC1_INPUT_ENABLE		1
 	#define	GPIO_MOTOR_FOR          GPIO_PB7  // 输出 电机正向

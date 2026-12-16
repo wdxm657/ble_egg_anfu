@@ -1,23 +1,16 @@
 /********************************************************************************************************
  * @file    app_adc_mon.c
  *
- * @brief   电池电压 ADC + NTC 温度 ADC 监测 + 电量管理
+ * @brief   电池电压 ADC 监测与电量管理
  *
  *          从 vendor/ble_cat_laser_toy/app_adc_dbg.c 移植电量管理逻辑：
  *            - Flash 存储电量百分比 (CRC32 校验)
  *            - GPIO 去抖检测充电状态 / USB 插入
- *            - NTC 温控充电开关 (>50°C 关, ≤40°C 开, >70°C 软件关机)
  *            - 电量百分比速率限制 (充/放电不同步进)
  *            - 初始化后 5s 稳定期
  *
  *          电池: PB2, 3.3V 参考, 分压 660k/100k → 实际电压 = ADC_mV * 6.6
- *          NTC:  PB4, 上拉 1kΩ 到 3.3V
- *          CHARGE_STATE: PB7, 低电平充电中
  *          USB_DET:      PD0, 低电平插入 (与 cat_laser_toy 极性相反, 内部取反)
- *          CHARGE_EN:    PB6, 高电平使能充电
- *
- *          NTC 查表与 app_adc_dbg.c 一致 (10 倍电阻, 即 10Ω 单位)
- *
  *******************************************************************************************************/
 #include "tl_common.h"
 #include "drivers.h"
@@ -29,9 +22,6 @@
 
 /* --- 采样参数 --- */
 #define APP_ADC_SAMPLE_INTERVAL_US       10000u
-#define APP_NTC_CHARGE_OFF_TEMP_C        50
-#define APP_NTC_CHARGE_ON_TEMP_C         40
-#define APP_NTC_POWER_OFF_TEMP_C         70
 #define APP_ADC_REPORT_INTERVAL_US       250000u
 #define APP_BAT_DISCHARGE_STEP_S         1u * 1000000u  /* 放电时每秒降 1% */
 #define APP_BAT_CHARGE_STEP_S            1u * 1000000u  /* 充电时每秒升 1% */
@@ -50,48 +40,6 @@ typedef struct
     u8  reserved[3];
     u32 crc;
 } bat_percent_flash_t;
-
-/* --- NTC 查表 (电阻单位 10Ω, 即表中值 *10 = 实际 mΩ) --- */
-typedef struct
-{
-    s8  temp_c;
-    u16 res_10ohm;
-} ntc_point_t;
-
-static const ntc_point_t g_ntc_table[] = {
-    {-30, 11952}, {-29, 11330}, {-28, 10745}, {-27, 10193}, {-26, 9673},
-    {-25, 9183},  {-24, 8721},  {-23, 8285},  {-22, 7873},  {-21, 7485},
-    {-20, 7118},  {-19, 6771},  {-18, 6443},  {-17, 6133},  {-16, 5840},
-    {-15, 5562},  {-14, 5300},  {-13, 5051},  {-12, 4816},  {-11, 4593},
-    {-10, 4381},  {-9,  4181},  {-8,  3991},  {-7,  3811},  {-6,  3640},
-    {-5,  3477},  {-4,  3323},  {-3,  3177},  {-2,  3038},  {-1,  2905},
-    {0,   2780},  {1,   2660},  {2,   2546},  {3,   2438},  {4,   2335},
-    {5,   2237},  {6,   2144},  {7,   2055},  {8,   1970},  {9,   1890},
-    {10,  1813},  {11,  1739},  {12,  1669},  {13,  1602},  {14,  1539},
-    {15,  1478},  {16,  1420},  {17,  1364},  {18,  1311},  {19,  1261},
-    {20,  1212},  {21,  1166},  {22,  1122},  {23,  1079},  {24,  1039},
-    {25,  1000},  {26,  963},   {27,  927},   {28,  893},   {29,  861},
-    {30,  830},   {31,  800},   {32,  771},   {33,  743},   {34,  717},
-    {35,  692},   {36,  667},   {37,  644},   {38,  622},   {39,  600},
-    {40,  580},   {41,  560},   {42,  541},   {43,  523},   {44,  505},
-    {45,  488},   {46,  472},   {47,  457},   {48,  442},   {49,  427},
-    {50,  413},   {51,  400},   {52,  387},   {53,  375},   {54,  363},
-    {55,  351},   {56,  340},   {57,  330},   {58,  319},   {59,  309},
-    {60,  300},   {61,  291},   {62,  282},   {63,  273},   {64,  265},
-    {65,  257},   {66,  249},   {67,  242},   {68,  235},   {69,  228},
-    {70,  221},   {71,  215},   {72,  209},   {73,  203},   {74,  197},
-    {75,  191},   {76,  186},   {77,  180},   {78,  175},   {79,  170},
-    {80,  166},   {81,  161},   {82,  157},   {83,  152},   {84,  148},
-    {85,  144},   {86,  140},   {87,  137},   {88,  133},   {89,  129},
-    {90,  126},   {91,  123},   {92,  119},   {93,  116},   {94,  113},
-    {95,  110},   {96,  107},   {97,  105},   {98,  102},   {99,  99},
-    {100, 97},    {101, 95},    {102, 92},    {103, 90},    {104, 88},
-    {105, 85},    {106, 83},    {107, 81},    {108, 79},    {109, 77},
-    {110, 76},    {111, 74},    {112, 72},    {113, 70},    {114, 69},
-    {115, 67},    {116, 65},    {117, 64},    {118, 62},    {119, 61},
-    {120, 60},    {121, 59},    {122, 57},    {123, 56},    {124, 54},
-    {125, 53},
-};
 
 /* --- 电池电量查表 (单节锂电) --- */
 typedef struct
@@ -113,7 +61,6 @@ static u32 s_adc_sample_tick;
 static u32 s_adc_init_tick;
 static u32 s_adc_report_tick;
 static u32 s_mv_bat_sum;
-static u32 s_mv_ntc_sum;
 static u16 s_sample_cnt;
 static u16 s_bat_mv;
 static u8  s_bat_percent;
@@ -122,10 +69,6 @@ static u8  s_bat_prev_charging;
 static u32 s_bat_rate_acc_us;
 static u8  s_usb_det_stable;
 static u8  s_usb_det_cnt;
-static s8  s_ntc_temp_c;
-static u8  s_ntc_temp_valid;
-static u8  s_charge_switch_on = 1;
-static u8  s_ntc_over70_active;
 static u32 s_bat_flash_save_tick;
 static u8  s_bat_flash_valid;
 static u32 s_log_tick;
@@ -201,32 +144,6 @@ static void app_adc_mon_charge_gpio_update(void)
     u8 usb_raw = gpio_read(USB_DET) ? 0 : 1;
 
     app_adc_mon_gpio_debounce(usb_raw, &s_usb_det_stable, &s_usb_det_cnt);
-}
-
-/* ==================== NTC 温度查表插值 ==================== */
-static int ntc_temp_from_res_10ohm(u16 r_10ohm)
-{
-    int n = sizeof(g_ntc_table) / sizeof(g_ntc_table[0]);
-
-    if (r_10ohm >= g_ntc_table[0].res_10ohm) return g_ntc_table[0].temp_c;
-    if (r_10ohm <= g_ntc_table[n - 1].res_10ohm) return g_ntc_table[n - 1].temp_c;
-
-    for (int i = 0; i < n - 1; i++)
-    {
-        u16 r_hi = g_ntc_table[i].res_10ohm;
-        u16 r_lo = g_ntc_table[i + 1].res_10ohm;
-        if (r_10ohm <= r_hi && r_10ohm >= r_lo)
-        {
-            s8  t_hi   = g_ntc_table[i].temp_c;
-            s8  t_lo   = g_ntc_table[i + 1].temp_c;
-            s16 dt     = (s16)t_lo - (s16)t_hi;
-            u16 dr     = (u16)(r_hi - r_lo);
-            u16 offset = (u16)(r_hi - r_10ohm);
-            if (dr == 0) return t_hi;
-            return (int)((s32)t_hi + (s32)dt * (s32)offset / (s32)dr);
-        }
-    }
-    return g_ntc_table[n - 1].temp_c;
 }
 
 /* ==================== 电池百分比查表插值 ==================== */
@@ -337,7 +254,6 @@ void app_adc_mon_init(void)
     s_adc_sample_tick     = 0;
     s_adc_report_tick     = 0;
     s_mv_bat_sum          = 0;
-    s_mv_ntc_sum          = 0;
     s_sample_cnt          = 0;
     s_bat_mv              = 0;
     s_bat_percent         = flash_percent;
@@ -347,20 +263,15 @@ void app_adc_mon_init(void)
     s_bat_rate_acc_us     = 0;
     s_usb_det_stable      = gpio_read(USB_DET) ? 0 : 1; /* egg_anfu 低=插入, 取反 */
     s_usb_det_cnt         = 0;
-    s_ntc_temp_c          = 0;
-    s_ntc_temp_valid      = 0;
-    s_charge_switch_on    = 1;
-    s_ntc_over70_active   = 0;
-    s_log_tick            = 0;
 
-    BLE_LOG_D("[ADC_MON] init done (bat=PB2, ntc=PB4, flash_pct=%d)", s_bat_percent);
+    s_log_tick            = 0;
+    BLE_LOG_D("[ADC_MON] init done (bat=PB2, flash_pct=%d)", s_bat_percent);
 }
 
 static u8 first_5ms_flag;
 void app_adc_mon_poll(void)
 {
     u32 now = clock_time();
-    u8 raw = 0;
     if (s_adc_sample_tick == 0) s_adc_sample_tick = now;
     if (s_adc_report_tick == 0) s_adc_report_tick = now;
 
@@ -370,10 +281,8 @@ void app_adc_mon_poll(void)
         app_adc_mon_charge_gpio_update();
 
         u32 mv_bat = app_adc_mon_sample_pin(ADC_GPIO_PB2);
-        u32 mv_ntc = app_adc_mon_sample_pin(ADC_GPIO_PB4);
 
         s_mv_bat_sum += mv_bat;
-        s_mv_ntc_sum += mv_ntc;
         s_sample_cnt++;
         s_adc_sample_tick = now;
     }
@@ -382,32 +291,18 @@ void app_adc_mon_poll(void)
     if (clock_time_exceed(s_adc_report_tick, APP_ADC_REPORT_INTERVAL_US))
     {
         u32 mv_bat_avg = 0;
-        u32 mv_ntc_avg = 0;
 
         if (s_sample_cnt > 0)
         {
             mv_bat_avg = s_mv_bat_sum / s_sample_cnt;
-            mv_ntc_avg = s_mv_ntc_sum / s_sample_cnt;
                 // BLE_LOG_D("[ADC] mv_bat_avg=%dmV cnt=%d", s_bat_mv, s_sample_cnt);
         }
 
-        /* NTC 温度 */
-        s_ntc_temp_valid = 0;
-        if (mv_ntc_avg > 0 && mv_ntc_avg < 3300)
-        {
-            u32 r10       = (1000u * mv_ntc_avg) / (3300u - mv_ntc_avg);
-            u16 r_10ohm   = (r10 > 0xFFFFu) ? 0xFFFFu : (u16)r10;
-            s_ntc_temp_c  = (s8)ntc_temp_from_res_10ohm(r_10ohm);
-            s_ntc_temp_valid = 1;
-        }
-
-        /* 电池电压: 分压 660k/100k → 实际电压 = ADC * 6.6 */
-        // 当前设备固定+130mv=真实电压
-        u16 _mv_bat_avg = (mv_bat_avg * 66u + 5u) / 10u + 130;
+        /* 电池电压: 分压 139k/39k → 实际电压 = ADC * 3.6 */
+        u16 _mv_bat_avg = (mv_bat_avg * 36u + 5u) / 10u;
 
         u8 is_charging      = app_adc_mon_is_usb_det();
         u8 bat_percent_raw  = bat_percent_from_mv((u16)_mv_bat_avg);
-        raw = bat_percent_raw;
         /* ADC 初始化 5s 前使用 Flash 上次电量，避免 raw 不稳定 */
         if (clock_time_exceed(s_adc_init_tick, APP_BAT_PERCENT_STABLE_US))
         {
@@ -415,9 +310,7 @@ void app_adc_mon_poll(void)
             s_bat_percent  = bat_percent;
             if (!first_5ms_flag)
             {
-                // 由于当前设备ADC开关在SOC端，目前没有上拉，所以固定写死50,等后续接入硬件上拉后可以按读取值来
-                // s_bat_percent  = bat_percent_raw;
-                s_bat_percent  = 50;
+                s_bat_percent  = bat_percent_raw;
                 first_5ms_flag = 1;
                 BLE_LOG_D("first_5ms_flag %d", s_bat_percent);
                 app_adc_mon_bat_percent_save_to_flash();
@@ -445,15 +338,11 @@ void app_adc_mon_poll(void)
         // if (s_log_tick == 0 || clock_time_exceed(s_log_tick, 1000000))
         // {
         //     s_log_tick = now;
-        //     if (s_ntc_temp_valid)
-        //         BLE_LOG_D("[ADC] bat=%dmV(raw %d lim %d) avg_mv %d ntc=%dC charge=%d", s_bat_mv,raw, s_bat_percent,mv_bat_avg, s_ntc_temp_c, is_charging);
-        //     else
-        //         BLE_LOG_D("[ADC] bat=%dmV(raw %d lim %d) avg_mv %d ntc=INVALID charge=%d", s_bat_mv, raw,s_bat_percent,mv_bat_avg, is_charging);
+        //     BLE_LOG_D("[ADC] bat=%dmV(raw %d lim %d) avg_mv %d charge=%d", s_bat_mv,bat_percent_raw, s_bat_percent,mv_bat_avg, is_charging);
         // }
 
         /* 清累加器 */
         s_mv_bat_sum      = 0;
-        s_mv_ntc_sum      = 0;
         s_sample_cnt      = 0;
         s_adc_report_tick = now;
     }
@@ -496,19 +385,4 @@ u8 app_adc_mon_is_charging(void)
     // }
     /* USB_DET(PD0): 插入为低电平(已取反, s_usb_det_stable=1=插入) */
     return (s_usb_det_stable == 1) ? 1 : 0;
-}
-
-u8 app_adc_mon_is_charge_switch_on(void)
-{
-    return s_charge_switch_on;
-}
-
-s8 app_adc_mon_get_ntc_temp(void)
-{
-    return s_ntc_temp_c;
-}
-
-u8 app_adc_mon_is_ntc_valid(void)
-{
-    return s_ntc_temp_valid;
 }

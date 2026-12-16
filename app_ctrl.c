@@ -16,6 +16,7 @@
 #include "app_att.h"
 #include "app_ctrl.h"
 #include "app_uart.h"
+#include "app_motor.h"
 #include "app_ultrasonic.h"
 #include "app_led.h"
 #include "app_adc_mon.h"
@@ -2642,6 +2643,19 @@ void app_ctrl_onRx(u8 *data, u16 len)
     case CTRL_CMD_ULTRA_RGB2:
         app_ctrl_handle_ultra_cmd(cmdId, seq, payload, payLen);
         break;
+    case CTRL_CMD_MOTOR_SET: {
+        u8 status = CTRL_STATUS_LEN_ERROR;
+        if (payLen == 1 && len == 7)
+        {
+            status = app_motor_set(payload[0]) == 0 ? CTRL_STATUS_OK : CTRL_STATUS_PARAM_ERROR;
+            if (status == CTRL_STATUS_OK)
+            {
+                BLE_LOG_D("[MOTOR] dir=%d", payload[0]);
+            }
+        }
+        app_ctrl_send(CTRL_MSG_TYPE_RSP, cmdId, seq, &status, sizeof(status));
+        break;
+    }
     case CTRL_CMD_FACTORY_RESET:
         BLE_LOG_D("CTRL_CMD_FACTORY_RESET");
         app_ctrl_handle_factory_reset(seq, payload, payLen);
