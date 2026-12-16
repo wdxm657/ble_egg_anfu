@@ -26,7 +26,7 @@
 #include "stack/ble/ble.h"
 
 #include "app.h"
-#include "app_att.h"
+#include "app_config.h"
 #include "app_buffer.h"
 #include "app_uart.h"
 #include "software_uart.h"

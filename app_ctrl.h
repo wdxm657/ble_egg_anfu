@@ -70,6 +70,8 @@ enum
     CTRL_CMD_ULTRA_EMIT_ON   = 0x65,  // 开始发射超声波
     CTRL_CMD_ULTRA_EMIT_OFF  = 0x66,  // 停止发射超声波
     CTRL_CMD_ULTRA_POWER     = 0x67,  // 超声波模组供电 (payload[0]=0关 1开)
+    CTRL_CMD_ULTRA_RGB1      = 0x68,  // 超声波板 RGB 灯 1 (mode, color, freq)
+    CTRL_CMD_ULTRA_RGB2      = 0x69,  // 超声波板 RGB 灯 2 (mode, color, freq)
 
 
     CTRL_CMD_WORK_STATE_CHANGED     = 0x80,  // SOC work state event (device -> APP)

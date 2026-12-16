@@ -736,6 +736,7 @@ static void app_ctrl_evt_soc_error_from_soc(u8 cmdId, u8 seq, const u8 *payload,
 
 /* 超声波发射状态跟踪 */
 _attribute_data_retention_ static u32 g_ultra_stop_tick = 0;
+static void app_ctrl_ultra_abort(u8 notify, u8 stop_output);
 
 /**
  * @brief  Callback: SOC 通知 MCU 执行超声波发射 (0x68).
@@ -762,8 +763,8 @@ static void app_ctrl_evt_ultra_emit_from_soc(u8 cmdId, u8 seq, const u8 *payload
     {
         /* 停止发射 */
         BLE_LOG_D("[SOC_EVT] ULTRA_EMIT stop");
+        app_ctrl_ultra_abort(1, 0);
         app_ultrasonic_stop_emit();
-        app_ultrasonic_set_power(0);
         g_ultra_stop_tick = 0;
         return;
     }
@@ -784,23 +785,18 @@ static void app_ctrl_evt_ultra_emit_from_soc(u8 cmdId, u8 seq, const u8 *payload
 
     /* 安全限制：单次发射最长 10 秒 */
     if (g_sec > 10) g_sec = 10;
+    app_ctrl_ultra_abort(1, 1);
 
     /* 先停止上一次发射（如有） */
     if (g_ultra_stop_tick != 0)
     {
         app_ultrasonic_stop_emit();
-        app_ultrasonic_set_power(0);
         g_ultra_stop_tick = 0;
-        sleep_us(50000);
     }
-
-    app_ultrasonic_set_power(1);
-    sleep_us(50000);  /* 等待模组上电稳定 */
 
     if (app_ultrasonic_start_emit(freq_cmd) != 0)
     {
         BLE_LOG_D("[SOC_EVT] ULTRA_EMIT start failed");
-        app_ultrasonic_set_power(0);
         return;
     }
 
@@ -2274,69 +2270,128 @@ static int app_ctrl_handle_calm_music_select(u8 seq, u8 *payload, u16 len)
     return 0;
 }
 
-// ----------------------- ultrasonic module (direct MCU GPIO, not via SOC) -----------------------
-static int app_ctrl_handle_ultra_cmd(u8 cmdId, u8 seq, u8 *payload, u16 len)
+// Ultrasonic debug uses existing Ctrl RX/TX and Log TX, not another GATT attribute.
+static u8 ultra_ble_cmd, ultra_ble_seq;
+static _attribute_data_retention_ u8 ultra_ble_armed, ultra_ble_emitting;
+
+static void app_ctrl_ultra_reply(u8 cmd, u8 seq, u8 status, u8 detail)
 {
-    (void)payload;
-    (void)len;
+    u8 rsp[2] = {status, detail};
+    app_ctrl_send(CTRL_MSG_TYPE_RSP, cmd, seq, rsp, status == CTRL_STATUS_OK ? 1 : 2);
+}
 
-    int ret;
-    switch (cmdId)
+static void app_ctrl_ultra_abort(u8 notify, u8 stop_output)
+{
+    u8 cmd = ultra_ble_cmd;
+    u8 output_active = ultra_ble_armed || ultra_ble_emitting ||
+                       cmd == CTRL_CMD_ULTRA_TRANS_ON || cmd == CTRL_CMD_ULTRA_EMIT_ON;
+    ultra_ble_cmd = 0;
+    if (cmd)
+        app_ultrasonic_cancel();
+    ultra_ble_armed = ultra_ble_emitting = 0;
+    if (stop_output && output_active)
+        app_ultrasonic_stop_emit();
+    if (cmd && notify)
+        app_ctrl_ultra_reply(cmd, ultra_ble_seq, CTRL_STATUS_BUSY, 0);
+}
+
+static void app_ctrl_handle_ultra_cmd(u8 cmd, u8 seq, const u8 *payload, u16 len)
+{
+    u8 uart_cmd, value;
+    u8 expected = cmd == CTRL_CMD_ULTRA_POWER ? 1 : cmd >= CTRL_CMD_ULTRA_RGB1 ? 3 : 0;
+    if (len != expected)
     {
-    case CTRL_CMD_ULTRA_SET_25K:
-        BLE_LOG_D("[ULTRA] SET_25K");
-        ret = app_ultrasonic_cmd_no_data(ULTRA_CMD_25K);
-        break;
-    case CTRL_CMD_ULTRA_SET_30K:
-        BLE_LOG_D("[ULTRA] SET_30K");
-        ret = app_ultrasonic_cmd_no_data(ULTRA_CMD_30K);
-        break;
-    case CTRL_CMD_ULTRA_SET_DUAL:
-        BLE_LOG_D("[ULTRA] SET_DUAL");
-        ret = app_ultrasonic_cmd_no_data(ULTRA_CMD_DUAL);
-        break;
-    case CTRL_CMD_ULTRA_TRANS_ON:
-        BLE_LOG_D("[ULTRA] TRANS_ON");
-        ret = app_ultrasonic_cmd_1byte(ULTRA_CMD_TRANS, 1);
-        break;
-    case CTRL_CMD_ULTRA_TRANS_OFF:
-        BLE_LOG_D("[ULTRA] TRANS_OFF");
-        ret = app_ultrasonic_cmd_1byte(ULTRA_CMD_TRANS, 0);
-        break;
-    case CTRL_CMD_ULTRA_EMIT_ON:
-        BLE_LOG_D("[ULTRA] EMIT_ON");
-        ret = app_ultrasonic_cmd_1byte(ULTRA_CMD_EMIT, 1);
-        break;
-    case CTRL_CMD_ULTRA_EMIT_OFF:
-        BLE_LOG_D("[ULTRA] EMIT_OFF");
-        ret = app_ultrasonic_cmd_1byte(ULTRA_CMD_EMIT, 0);
-        break;
-    case CTRL_CMD_ULTRA_POWER:
-        if (len >= 1) {
-            u8 on = payload[0] ? 1 : 0;
-            BLE_LOG_D("[ULTRA] POWER %s", on ? "ON" : "OFF");
-            app_ultrasonic_set_power(on);
-            ret = 0;
-        } else {
-            ret = -1;
-        }
-        break;
-    default:
-        ret = -1;
-        break;
+        app_ctrl_ultra_reply(cmd, seq, CTRL_STATUS_LEN_ERROR, 0);
+        return;
     }
-
-    if (ret == 0)
+    if (cmd == CTRL_CMD_ULTRA_POWER && !payload[0])
     {
-        u8 rsp[1] = {CTRL_STATUS_OK};
-        app_ctrl_send(CTRL_MSG_TYPE_RSP, cmdId, seq, rsp, sizeof(rsp));
+        app_ctrl_ultra_abort(1, 0);
+        g_ultra_stop_tick = 0;
+        app_ultrasonic_set_power(0);
+        app_ctrl_ultra_reply(cmd, seq, CTRL_STATUS_OK, 0);
+        return;
+    }
+    if (g_ultra_stop_tick || ultra_ble_cmd || (ultra_ble_emitting && cmd <= CTRL_CMD_ULTRA_SET_DUAL))
+    {
+        app_ctrl_ultra_reply(cmd, seq, CTRL_STATUS_BUSY, 0);
+        return;
+    }
+    if (cmd == CTRL_CMD_ULTRA_POWER)
+    {
+        if (payload[0] != 1)
+            app_ctrl_ultra_reply(cmd, seq, CTRL_STATUS_PARAM_ERROR, 0);
+        else
+        {
+            app_ultrasonic_set_power(1);
+            app_ctrl_ultra_reply(cmd, seq, CTRL_STATUS_OK, 0);
+        }
+        return;
+    }
+    if (cmd <= CTRL_CMD_ULTRA_SET_DUAL)
+        uart_cmd = ULTRA_CMD_25K + cmd - CTRL_CMD_ULTRA_SET_25K;
+    else if (cmd <= CTRL_CMD_ULTRA_EMIT_OFF)
+    {
+        uart_cmd = cmd <= CTRL_CMD_ULTRA_TRANS_OFF ? ULTRA_CMD_TRANS : ULTRA_CMD_EMIT;
+        value = cmd == CTRL_CMD_ULTRA_TRANS_ON || cmd == CTRL_CMD_ULTRA_EMIT_ON;
+        if (cmd == CTRL_CMD_ULTRA_EMIT_ON && !ultra_ble_armed)
+        {
+            BLE_LOG_D("[ULTRA] turn on the transformer before emitting");
+            app_ctrl_ultra_reply(cmd, seq, CTRL_STATUS_PARAM_ERROR, 0);
+            return;
+        }
+        payload = &value;
+        len = 1;
+    }
+    else
+        uart_cmd = cmd == CTRL_CMD_ULTRA_RGB1 ? ULTRA_CMD_RGB1 : ULTRA_CMD_RGB2;
+
+    int rc = app_ultrasonic_begin(uart_cmd, payload, (u8)len);
+    if (rc == ULTRA_OK)
+    {
+        ultra_ble_cmd = cmd;
+        ultra_ble_seq = seq;
     }
     else
     {
-        u8 rsp[2] = {CTRL_STATUS_INTERNAL_ERROR, 0};
-        app_ctrl_send(CTRL_MSG_TYPE_RSP, cmdId, seq, rsp, sizeof(rsp));
+        BLE_LOG_D("[ULTRA] cmd=%02x not sent (%d)", uart_cmd, rc);
+        app_ctrl_ultra_reply(cmd, seq, rc == ULTRA_BAD_PARAM ? CTRL_STATUS_PARAM_ERROR : CTRL_STATUS_INTERNAL_ERROR,
+                             (u8)(0x80 - rc));
     }
-    return 0;
+}
+
+static void app_ctrl_ultra_task(void)
+{
+    if (!(blc_ll_getCurrentState() & BLS_LINK_STATE_CONN))
+    {
+        app_ctrl_ultra_abort(0, 1);
+        return;
+    }
+    u8 cmd = ultra_ble_cmd;
+    if (!cmd)
+        return;
+    u8 module_status = 0;
+    int rc = app_ultrasonic_poll(&module_status);
+    if (rc == ULTRA_BUSY)
+        return;
+    ultra_ble_cmd = 0;
+    if (rc == ULTRA_OK)
+    {
+        if (cmd == CTRL_CMD_ULTRA_TRANS_ON)
+            ultra_ble_armed = 1;
+        else if (cmd == CTRL_CMD_ULTRA_TRANS_OFF)
+            ultra_ble_armed = ultra_ble_emitting = 0;
+        else if (cmd == CTRL_CMD_ULTRA_EMIT_ON)
+            ultra_ble_emitting = 1;
+        else if (cmd == CTRL_CMD_ULTRA_EMIT_OFF)
+            ultra_ble_emitting = 0;
+        app_ctrl_ultra_reply(cmd, ultra_ble_seq, CTRL_STATUS_OK, 0);
+        return;
+    }
+    /* A failed ACK does not change module power or the last confirmed state. */
+    BLE_LOG_D("[ULTRA] BLE cmd=%02x failed rc=%d module_status=%02x", cmd, rc, module_status);
+    app_ctrl_ultra_reply(cmd, ultra_ble_seq, CTRL_STATUS_INTERNAL_ERROR,
+                         rc == ULTRA_REJECTED ? module_status : (u8)(0x80 - rc));
 }
 
 // ----------------------- public APIs -----------------------
@@ -2372,9 +2427,9 @@ void app_ctrl_time_task(void)
     {
         BLE_LOG_D("[ULTRA] emit timeout, stopping");
         app_ultrasonic_stop_emit();
-        app_ultrasonic_set_power(0);
         g_ultra_stop_tick = 0;
     }
+    app_ctrl_ultra_task();
 
     /* 每 1 秒向 SOC 同步 MCU 状态（蓝牙连接 + 电源），SOC 重启后可自动恢复*/
     {
@@ -2458,6 +2513,8 @@ void app_ctrl_onRx(u8 *data, u16 len)
         static u8 s_last_seq = 0xFF;
         if (seq == s_last_seq)
         {
+            if (cmdId == ultra_ble_cmd && seq == ultra_ble_seq)
+                return; /* Still waiting for the board's real ACK. */
             BLE_LOG_D("[DUP_SEQ] cmd=0x%02x seq=%d resend cached response", cmdId, seq);
             if (!resp_cache_resend(cmdId, seq))
             {
@@ -2578,6 +2635,8 @@ void app_ctrl_onRx(u8 *data, u16 len)
     case CTRL_CMD_ULTRA_EMIT_ON:
     case CTRL_CMD_ULTRA_EMIT_OFF:
     case CTRL_CMD_ULTRA_POWER:
+    case CTRL_CMD_ULTRA_RGB1:
+    case CTRL_CMD_ULTRA_RGB2:
         app_ctrl_handle_ultra_cmd(cmdId, seq, payload, payLen);
         break;
     case CTRL_CMD_FACTORY_RESET:

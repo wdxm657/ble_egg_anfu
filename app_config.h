@@ -49,7 +49,8 @@
 #define FIRMWARES_SIGNATURE_ENABLE     		 		0
 /* Power Management */
 #define BLE_APP_PM_ENABLE							1
-#define PM_DEEPSLEEP_ENABLE            				1 		//test connection power, should disable deepSleep
+// 安抚器暂时不需要低功耗了，有硬件开关
+#define PM_DEEPSLEEP_ENABLE            				0 		//test connection power, should disable deepSleep
 #define PM_DEEPSLEEP_RETENTION_ENABLE               0
 /* scan setting */
 #define SCAN_ENABLE									0
@@ -104,10 +105,13 @@ enum{
 #define MODULE_WATCHDOG_ENABLE						0
 #define WATCHDOG_INIT_TIMEOUT						500  //Unit:ms
 /**
- *  @brief  software uart enable and setting (用于超声波模组 TX)
+ *  @brief  SDK software UART for the ultrasonic board (115200 8N1).
  */
 #define 	SOFT_UART_ENABLE                        1
 #define 	SOFT_UART_BAUD_RATE                     9600
+#define     SOFT_UART_PRECISE_TIMING                1
+/* Temporary vendor workaround: transformer ACK uses CMD 0x03 with the 0x04 checksum. */
+#define     ULTRA_TRANS_ACK_COMPAT                  1
 #define 	SOFT_UART_TX_IO                   		GPIO_PD7
 #define 	SOFT_UART_RX_IO                   		GPIO_PD6
 #if (UI_KEYBOARD_ENABLE)   // if test pure power, kyeScan GPIO setting all disabled
@@ -160,7 +164,7 @@ enum{
 	#define	GPIO_MOTOR_FOR          GPIO_PB7  // 输出 电机正向
 	#define PB7_FUNC				AS_GPIO
 	#define PB7_INPUT_ENABLE		1
-	#define	GPIO_MOTOR_FOR          GPIO_PB6  // 输出 电机反向
+	#define	GPIO_MOTOR_REV          GPIO_PB6  // 输出 电机反向
 	#define PB6_FUNC				AS_GPIO
 	#define PB6_INPUT_ENABLE		1
 	#define	GPIO_BAT_AD_EN          GPIO_PB0  // 输出 电池电压检测开关 默认高电平

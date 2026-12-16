@@ -56,6 +56,8 @@ CTRL_CMD_ULTRA_TRANS_OFF = 0x64
 CTRL_CMD_ULTRA_EMIT_ON = 0x65
 CTRL_CMD_ULTRA_EMIT_OFF = 0x66
 CTRL_CMD_ULTRA_POWER = 0x67
+CTRL_CMD_ULTRA_RGB1 = 0x68
+CTRL_CMD_ULTRA_RGB2 = 0x69
 CTRL_CMD_FACTORY_RESET = 0x50
 CTRL_CMD_TEXT_CHUNK = 0x40
 
@@ -99,6 +101,8 @@ CMD_NAME = {
     CTRL_CMD_ULTRA_EMIT_ON: "ULTRA_EMIT_ON",
     CTRL_CMD_ULTRA_EMIT_OFF: "ULTRA_EMIT_OFF",
     CTRL_CMD_ULTRA_POWER: "ULTRA_POWER",
+    CTRL_CMD_ULTRA_RGB1: "ULTRA_RGB1",
+    CTRL_CMD_ULTRA_RGB2: "ULTRA_RGB2",
     CTRL_CMD_FACTORY_RESET: "FACTORY_RESET",
     CTRL_CMD_TEXT_CHUNK: "TEXT_CHUNK",
 }
@@ -249,7 +253,8 @@ class BleController:
     def __init__(self):
         self.lines = queue.Queue()
         self.rsp_frames: "queue.Queue[CtrlFrame]" = queue.Queue()
-        self.cmd_q: "queue.Queue[Tuple[int, bytes, str]]" = queue.Queue()
+        self.cmd_q: "queue.Queue[Tuple[int, bytes, str, Optional[int]]]" = queue.Queue()
+        self._conn_epoch = 0
         self.stop_event = threading.Event()
         self.thread: Optional[threading.Thread] = None
         self.address = ""
@@ -284,7 +289,13 @@ class BleController:
         self.disconnect_req.set()
 
     def send_cmd(self, cmd_id: int, payload: bytes, desc: str) -> None:
-        self.cmd_q.put((cmd_id, payload, desc))
+        epoch = None
+        if CTRL_CMD_ULTRA_SET_25K <= cmd_id <= CTRL_CMD_ULTRA_RGB2:
+            epoch = self._conn_epoch
+            if not self.connected:
+                self._log("[ULTRA] 请先连接设备")
+                return
+        self.cmd_q.put((cmd_id, payload, desc, epoch))
 
     def _run_loop(self) -> None:
         asyncio.run(self._worker())
@@ -311,6 +322,15 @@ class BleController:
         status = frame.payload[0] if frame.payload else 0xFF
         status_name = STATUS_NAME.get(status, "UNKNOWN")
         base = f"{base} status=0x{status:02X}({status_name})"
+        if CTRL_CMD_ULTRA_SET_25K <= frame.cmd_id <= CTRL_CMD_ULTRA_RGB2 and len(frame.payload) >= 2:
+            detail = frame.payload[1]
+            meanings = {
+                0x01: "板端执行失败", 0x02: "板端不支持该命令",
+                0x81: "板端应答超时", 0x82: "板端应答格式或校验错误",
+                0x85: "参数无效", 0x86: "模组未就绪，请检查供电",
+            }
+            if detail:
+                return f"{base} detail=0x{detail:02X}({meanings.get(detail, '未知')})"
         if frame.cmd_id == CTRL_CMD_STATUS_GET and len(frame.payload) >= 9:
             _, pwr, ws, bt, vol, mode, em, um, chg = frame.payload[:9]
             chg_str = "充电中" if chg else ""
@@ -571,6 +591,7 @@ class BleController:
                     else:
                         self._log("[BLE] Battery 特征未找到")
 
+                    self._conn_epoch += 1
                     self.connected = True
                     self._log("[BLE] connected")
                     while client.is_connected and not self.stop_event.is_set():
@@ -579,7 +600,9 @@ class BleController:
                             self._log("[BLE] disconnect requested")
                             break
                         try:
-                            cmd_id, payload, desc = self.cmd_q.get_nowait()
+                            cmd_id, payload, desc, epoch = self.cmd_q.get_nowait()
+                            if epoch is not None and epoch != self._conn_epoch:
+                                continue  # Do not replay a hardware test after reconnecting.
                             seq = self.seq & 0xFF
                             self.seq = (self.seq + 1) & 0xFF
                             frame = build_ctrl_cmd_frame(cmd_id, seq, payload)
@@ -719,7 +742,7 @@ class MainWindow(QtWidgets.QWidget):
         grid.addWidget(box_music, 0, 2)
 
         # 超声波模块控制
-        box_ultra = QtWidgets.QGroupBox("超声波模块")
+        box_ultra = QtWidgets.QGroupBox("超声波板 BLE 调试")
         bu = QtWidgets.QGridLayout(box_ultra)
         ultra_btns = [
             ("25KHz",     CTRL_CMD_ULTRA_SET_25K),
@@ -738,6 +761,31 @@ class MainWindow(QtWidgets.QWidget):
             btn = QtWidgets.QPushButton(txt)
             btn.clicked.connect(lambda _=False, c=cmd, p=pl, t=txt: self._send(c, p, t))
             bu.addWidget(btn, i // 3, i % 3)
+        self.ultra_light = QtWidgets.QComboBox()
+        self.ultra_light.addItem("RGB 灯 1", CTRL_CMD_ULTRA_RGB1)
+        self.ultra_light.addItem("RGB 灯 2", CTRL_CMD_ULTRA_RGB2)
+        self.ultra_light_mode = QtWidgets.QComboBox()
+        for label in ("关闭", "常亮", "闪烁"):
+            self.ultra_light_mode.addItem(label)
+        bu.addWidget(self.ultra_light, 3, 0)
+        bu.addWidget(self.ultra_light_mode, 3, 1, 1, 2)
+        self.ultra_colors = [QtWidgets.QCheckBox(label) for label in ("红", "绿", "蓝")]
+        self.ultra_colors[0].setChecked(True)
+        for column, check in enumerate(self.ultra_colors):
+            bu.addWidget(check, 4, column)
+        self.ultra_light_mode.currentIndexChanged.connect(self._update_ultra_light)
+        self.ultra_light_hz = QtWidgets.QSpinBox()
+        self.ultra_light_hz.setRange(1, 50)
+        self.ultra_light_hz.setValue(2)
+        self.ultra_light_hz.setSuffix(" Hz")
+        bu.addWidget(self.ultra_light_hz, 5, 0)
+        btn_light = QtWidgets.QPushButton("发送灯光命令")
+        btn_light.clicked.connect(self._send_ultra_light)
+        bu.addWidget(btn_light, 5, 1, 1, 2)
+        self._update_ultra_light()
+        hint = QtWidgets.QLabel("先选频率，再开变压器和发射。\nUART 应答见下方日志。")
+        hint.setWordWrap(True)
+        bu.addWidget(hint, 6, 0, 1, 3)
         grid.addWidget(box_ultra, 0, 3)
 
         # 安抚模式
@@ -857,6 +905,22 @@ class MainWindow(QtWidgets.QWidget):
 
     def _send(self, cmd: int, payload: bytes, desc: str) -> None:
         self.ctrl.send_cmd(cmd, payload, desc)
+
+    def _update_ultra_light(self) -> None:
+        enabled = self.ultra_light_mode.currentIndex() != 0
+        for check in self.ultra_colors:
+            check.setEnabled(enabled)
+        self.ultra_light_hz.setEnabled(self.ultra_light_mode.currentIndex() == 2)
+
+    def _send_ultra_light(self) -> None:
+        cmd = self.ultra_light.currentData()
+        mode = self.ultra_light_mode.currentIndex()
+        color = sum(1 << i for i, check in enumerate(self.ultra_colors) if check.isChecked()) if mode else 0
+        if mode and not color:
+            self.ctrl._log("[ULTRA] 常亮或闪烁时，请至少选择一种颜色")
+            return
+        hz = self.ultra_light_hz.value() if mode == 2 else 0
+        self._send(cmd, bytes((mode, color, hz)), self.ultra_light.currentText())
 
     def _send_time_now(self) -> None:
         epoch = int(datetime.datetime.now().timestamp())

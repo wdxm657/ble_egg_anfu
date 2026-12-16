@@ -3,7 +3,7 @@
  *
  * @brief   Ultrasonic module driver — GPIO bit-bang UART (独立于硬件 UART，不干扰 SOC 串口)
  *
- * @details 协议定义见 docs/UART_超声波模组.md
+ * @details 协议定义见 docs/UART_超声波模组_10_9.md
  *          物理层: PD7(TX) PD6(RX), 115200 8N1, GPIO bit-bang
  *
  *******************************************************************************************************/
@@ -23,6 +23,18 @@
 #define ULTRA_CMD_DUAL  0x03  // 配置 25K+30KHz
 #define ULTRA_CMD_TRANS 0x04  // 变压器控制 (DATA[0]=0关 1开)
 #define ULTRA_CMD_EMIT  0x05  // 发射控制   (DATA[0]=0停 1发)
+#define ULTRA_CMD_RGB1  0x06
+#define ULTRA_CMD_RGB2  0x07
+
+enum {
+    ULTRA_OK = 0,
+    ULTRA_TIMEOUT = -1,
+    ULTRA_BAD_REPLY = -2,
+    ULTRA_REJECTED = -3,
+    ULTRA_BUSY = -4,
+    ULTRA_BAD_PARAM = -5,
+    ULTRA_NOT_READY = -6,
+};
 
 /* --- 对外 API --- */
 
@@ -30,17 +42,21 @@
  * @brief     初始化超声波模块 GPIO
  */
 void app_ultrasonic_init(void);
-void app_ultrasonic_deinit(void);
+/* Begin/poll are used by BLE, so waiting for an ACK does not block its loop. */
+int app_ultrasonic_begin(u8 cmd, const u8 *data, u8 len);
+int app_ultrasonic_poll(u8 *module_status);
+u8 app_ultrasonic_busy(void);
+void app_ultrasonic_cancel(void);
 /**
  * @brief     发送无数据指令（配置频率类）
  * @param cmd ULTRA_CMD_xxx
- * @return    0=成功, -1=超时, -2=响应错误
+ * @return    ULTRA_OK or a negative ULTRA_* error
  */
 int app_ultrasonic_cmd_no_data(u8 cmd);
 
 /**
  * @brief     发送带 1 字节数据指令（变压器/发射控制）
- * @return    0=成功, -1=超时, -2=响应错误
+ * @return    ULTRA_OK or a negative ULTRA_* error
  */
 int app_ultrasonic_cmd_1byte(u8 cmd, u8 val);
 
@@ -58,7 +74,7 @@ int app_ultrasonic_start_emit(u8 freq_cmd);
 int app_ultrasonic_stop_emit(void);
 
 /**
- * @brief     控制超声波模组供电 (GPIO_ULTAR_EN)
+ * @brief     控制超声波模组供电 (GPIO_ULT_SWITCH)
  * @param on  1=开启供电, 0=关闭供电
  */
 void app_ultrasonic_set_power(u8 on);

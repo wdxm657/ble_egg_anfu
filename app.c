@@ -261,7 +261,6 @@ static void app_request_deep_sleep(void)
 
         gpio_write(GPIO_SOC_SWITCH, 0);
         gpio_setup_up_down_resistor(GPIO_SOC_SWITCH, PM_PIN_PULLDOWN_100K);
-        gpio_write(GPIO_ULT_SWITCH, 0);
         gpio_write(GPIO_HAL_SWITCH, 0);
         gpio_write(GPIO_PB7, 0);
         gpio_write(GPIO_PB6, 0);
@@ -335,71 +334,72 @@ void blt_pm_proc(void)
 #endif
 #if (PM_DEEPSLEEP_ENABLE)  // test connection power, should disable deepSleep
     // 检测按键：按下去抖确认 -> 松开去抖确认后，才进入深睡
-    {
-        u8 key_down = !gpio_read(GPIO_KEY);
+    // 按键现在不需要了
+    // {
+    //     u8 key_down = !gpio_read(GPIO_KEY);
 
-        switch (key_sm)
-        {
-        case KEY_SM_IDLE:
-            if (key_down)
-            {
-                key_sm   = KEY_SM_PRESS_DEBOUNCE;
-                key_tick = clock_time();
-            }
-            break;
+    //     switch (key_sm)
+    //     {
+    //     case KEY_SM_IDLE:
+    //         if (key_down)
+    //         {
+    //             key_sm   = KEY_SM_PRESS_DEBOUNCE;
+    //             key_tick = clock_time();
+    //         }
+    //         break;
 
-        case KEY_SM_PRESS_DEBOUNCE:
-            if (!key_down)
-            {
-                key_sm = KEY_SM_IDLE;
-            }
-            else if (clock_time_exceed(key_tick, KEY_DEBOUNCE_US))
-            {
-                if (!gpio_read(GPIO_KEY))
-                {
-                    key_sm = KEY_SM_PRESSED;
-                }
-                else
-                {
-                    key_sm = KEY_SM_IDLE;
-                }
-            }
-            break;
+    //     case KEY_SM_PRESS_DEBOUNCE:
+    //         if (!key_down)
+    //         {
+    //             key_sm = KEY_SM_IDLE;
+    //         }
+    //         else if (clock_time_exceed(key_tick, KEY_DEBOUNCE_US))
+    //         {
+    //             if (!gpio_read(GPIO_KEY))
+    //             {
+    //                 key_sm = KEY_SM_PRESSED;
+    //             }
+    //             else
+    //             {
+    //                 key_sm = KEY_SM_IDLE;
+    //             }
+    //         }
+    //         break;
 
-        case KEY_SM_PRESSED:
-            if (!key_down)
-            {
-                key_sm   = KEY_SM_RELEASE_DEBOUNCE;
-                key_tick = clock_time();
-            }
-            break;
+    //     case KEY_SM_PRESSED:
+    //         if (!key_down)
+    //         {
+    //             key_sm   = KEY_SM_RELEASE_DEBOUNCE;
+    //             key_tick = clock_time();
+    //         }
+    //         break;
 
-        case KEY_SM_RELEASE_DEBOUNCE:
-            if (key_down)
-            {
-                key_sm = KEY_SM_PRESSED;
-            }
-            else if (clock_time_exceed(key_tick, KEY_DEBOUNCE_US))
-            {
-                if (!gpio_read(GPIO_KEY))
-                {
-                    key_sm = KEY_SM_PRESSED;
-                    break;
-                }
-                key_sm = KEY_SM_IDLE;
-                if (!clock_time_exceed(key_sleep_enable_tick, KEY_SLEEP_ENABLE_DELAY_US))
-                {
-                    break;
-                }
-                app_request_deep_sleep();
-            }
-            break;
+    //     case KEY_SM_RELEASE_DEBOUNCE:
+    //         if (key_down)
+    //         {
+    //             key_sm = KEY_SM_PRESSED;
+    //         }
+    //         else if (clock_time_exceed(key_tick, KEY_DEBOUNCE_US))
+    //         {
+    //             if (!gpio_read(GPIO_KEY))
+    //             {
+    //                 key_sm = KEY_SM_PRESSED;
+    //                 break;
+    //             }
+    //             key_sm = KEY_SM_IDLE;
+    //             if (!clock_time_exceed(key_sleep_enable_tick, KEY_SLEEP_ENABLE_DELAY_US))
+    //             {
+    //                 break;
+    //             }
+    //             app_request_deep_sleep();
+    //         }
+    //         break;
 
-        default:
-            key_sm = KEY_SM_IDLE;
-            break;
-        }
-    }
+    //     default:
+    //         key_sm = KEY_SM_IDLE;
+    //         break;
+    //     }
+    // }
 
     if (clock_time_exceed(key_sleep_enable_tick, KEY_SLEEP_ENABLE_DELAY_US * 12) &&
         !app_adc_mon_is_charging() && app_adc_mon_get_bat_percent_exact() < 5)
@@ -1121,5 +1121,6 @@ void main_loop(void)
     app_adc_mon_poll();
 
     // ////////////////////////////////////// PM Process /////////////////////////////////
-    blt_pm_proc();
+    if (!app_ultrasonic_busy())
+        blt_pm_proc();
 }

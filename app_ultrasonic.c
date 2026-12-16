@@ -1,189 +1,207 @@
-/********************************************************************************************************
- * @file    app_ultrasonic.c
- *
- * @brief   Ultrasonic module driver — 基于 SDK software_uart (vendor/common/software_uart.c)
- *
- * @details SDK 软件串口 PD7(TX) PD6(RX) 115200 8N1，使用 Timer0 + GPIO IRQ。
- *          与硬件 UART(SOC) 完全独立，无共享资源。
- *
- *          软串口 RX 数据布局: data[0..3] 保留, data[4..] 为实际收字节
- *
- *******************************************************************************************************/
+/* See docs/UART_超声波模组_10_9.md. The SDK software UART is independent of SoC UART. */
 #include "tl_common.h"
 #include "drivers.h"
 #include "stack/ble/ble.h"
 #include "software_uart.h"
-#include "app_ultrasonic.h"
 #include "app_config.h"
 #include "app_ctrl.h"
+#include "app_ultrasonic.h"
 
-#define ULTRA_RSP_TIMEOUT_US 150000
+#define ULTRA_TIMEOUT_US 100000u
+#define ULTRA_WARMUP_US 50000u
+#define ULTRA_RX_MASK 31u
 
-/* RX FIFO — 6 字节槽位 (应答最多 5 字节 + 余量)，单 slot 即可装完整应答 */
-#define ULTRA_FIFO_SLOT_SIZE 6
-#define ULTRA_FIFO_SLOT_NUM  2
-static u8 g_ultra_fifo[ULTRA_FIFO_SLOT_SIZE * ULTRA_FIFO_SLOT_NUM];
+/* The SDK reserves four bytes in front of the payload. Buffer at least one
+ * full ACK before copying to the ring; the callback also fires after RX idle. */
+static u8 rx_fifo[4 + 12];
+static volatile u8 rx_ring[ULTRA_RX_MASK + 1];
+static volatile u8 rx_head, rx_tail, rx_overflow;
+static u8 pending_cmd, reply[5], reply_len, malformed, powered, warming_up;
+static u32 sent_at, powered_at;
 
-/* 当前活动的 slot 索引 */
-static volatile u8 g_ultra_active_slot;
-
-/* 最近收到的应答数据指针 (指向 g_ultra_fifo 中某个 slot 的 data[4]) */
-static volatile u8 *g_ultra_rx_data;
-static volatile u8  g_ultra_rx_count;
-
-void app_ultrasonic_set_power(u8 on)
-{
-    gpio_write(GPIO_ULT_SWITCH, on ? 1 : 0);
-    if (!on)
-    {
-        // 串口IO耗电的话在这边测试
-    }
-}
-
-/**
- * @brief     软串口 RX 回调 — slot 满或被调用时触发
- */
-static int app_ultra_soft_rx_cb(void)
-{
-    extern volatile soft_uart_rece_t soft_uart_rece;
-
-    /* 记录当前 slot 收到的数据 */
-    u8 slot          = g_ultra_active_slot;
-    g_ultra_rx_count = soft_uart_rece.data[0];                          // data[0] 存放 count
-    g_ultra_rx_data  = &g_ultra_fifo[slot * ULTRA_FIFO_SLOT_SIZE + 4];  // 实际字节从偏移 4 开始
-
-    /* 切换到下一个 slot 并重新设置 FIFO */
-    g_ultra_active_slot = (slot + 1) & (ULTRA_FIFO_SLOT_NUM - 1);
-    u8 *next_slot       = &g_ultra_fifo[g_ultra_active_slot * ULTRA_FIFO_SLOT_SIZE];
-    soft_uart_RxSetFifo(next_slot, ULTRA_FIFO_SLOT_SIZE);
-
-    return 0;
-}
-
-/**
- * @brief     校验和
- */
-static u8 ultra_checksum(const u8 *buf, u8 len)
+static u8 checksum(const u8 *p, u8 n)
 {
     u8 sum = 0;
-    for (u8 i = 0; i < len; i++)
-        sum += buf[i];
+    while (n--)
+        sum += *p++;
     return sum;
 }
 
-/**
- * @brief     发送指令并等待应答
- */
-static int ultra_txrx(u8 cmd, const u8 *data, u8 data_len, u8 *rsp_status)
+_attribute_ram_code_ static int ultra_rx_callback(void)
 {
-    u8 frame[32];
-    u8 frame_len = 3 + data_len;
-
-    /* 组帧 */
-    frame[0] = 0xAA;
-    frame[1] = cmd;
-    frame[2] = data_len;
-    if (data_len && data)
-        memcpy(&frame[3], data, data_len);
-    frame[frame_len] = ultra_checksum(frame, frame_len);
-    frame_len++;
-
-    /* 清接收标记 */
-    g_ultra_rx_count = 0;
-    g_ultra_rx_data  = NULL;
-
-    /* 发送 */
-    soft_uart_send(frame, frame_len);
+    for (u8 i = 0; i < rx_fifo[0]; ++i)
+    {
+        u8 next = (rx_head + 1) & ULTRA_RX_MASK;
+        if (next == rx_tail)
+        {
+            rx_overflow = 1;
+            break;
+        }
+        rx_ring[rx_head] = rx_fifo[4 + i];
+        rx_head = next;
+    }
+    soft_uart_RxSetFifo(rx_fifo, sizeof(rx_fifo));
     return 0;
-    /* 等待应答 (最多 5 字节) */
-    // u32 deadline = clock_time() + ULTRA_RSP_TIMEOUT_US;
-    // while (g_ultra_rx_count < 5)
-    // {
-    //     if (clock_time_exceed(deadline, 0))
-    //     {
-    //         BLE_LOG_D("[ULTRA] timeout rx_count=%d", g_ultra_rx_count);
-    //         return -1;
-    //     }
-    // }
-
-    // /* 校验应答 */
-    // const u8 *resp = g_ultra_rx_data;
-    // if (!resp || resp[0] != 0xAA || resp[1] != cmd)
-    // {
-    //     BLE_LOG_D("[ULTRA] hdr mismatch");
-    //     return -2;
-    // }
-    // u8 check = ultra_checksum(resp, 4);
-    // if (resp[4] != check)
-    // {
-    //     BLE_LOG_D("[ULTRA] chk err: calc=0x%02x recv=0x%02x", check, resp[4]);
-    //     return -2;
-    // }
-    // BLE_LOG_D("suart resp: 0x%02x 0x%02x 0x%02x 0x%02x 0x%02x", resp[0], resp[1], resp[2], resp[3], resp[4]);
-    // if (rsp_status)
-    //     *rsp_status = resp[3];
-    // return (resp[3] == 0x00) ? 0 : -3;
 }
-
-/* ==================== 对外 API ==================== */
 
 void app_ultrasonic_init(void)
 {
-    /* 注册 RX 回调 */
-    soft_uart_rx_handler(app_ultra_soft_rx_cb);
-
-    /* BLE 协同回调 (防止 BLE 活动干扰软串口时序) */
-    extern void blc_sdk_adv(void);
-    extern void blc_ll_SoftUartisRfState(void);
+    extern int blc_sdk_adv(void);
+    extern void blc_ll_SoftUartisRfState(int us);
+    soft_uart_rx_handler(ultra_rx_callback);
     soft_uart_sdk_adv_handler(blc_sdk_adv);
     soft_uart_SoftUartisRfState_handler(blc_ll_SoftUartisRfState);
-
-    /* 设置初始 FIFO slot */
-    g_ultra_active_slot = 0;
-    soft_uart_RxSetFifo(&g_ultra_fifo[0], ULTRA_FIFO_SLOT_SIZE);
-
-    /* 初始化软串口 */
+    soft_uart_RxSetFifo(rx_fifo, sizeof(rx_fifo));
     soft_uart_init();
+    soft_uart_dis();
+    powered = 1; /* app.c turns the module on during board initialization. */
+}
 
-    BLE_LOG_D("[ULTRA] soft_uart init done (PD7 TX, PD6 RX, 115200)");
+void app_ultrasonic_cancel(void)
+{
+    if (pending_cmd)
+        soft_uart_dis();
+    pending_cmd = 0;
+}
+
+void app_ultrasonic_set_power(u8 on)
+{
+    if (!on)
+    {
+        app_ultrasonic_cancel();
+        gpio_set_output_en(SOFT_UART_TX_IO, 0);
+        gpio_setup_up_down_resistor(SOFT_UART_TX_IO, PM_PIN_UP_DOWN_FLOAT);
+        gpio_setup_up_down_resistor(SOFT_UART_RX_IO, PM_PIN_UP_DOWN_FLOAT);
+    }
+    else if (!powered)
+    {
+        powered_at = clock_time();
+        warming_up = 1;
+    }
+    gpio_write(GPIO_ULT_SWITCH, on != 0);
+    powered = on != 0;
+    BLE_LOG_D("[ULTRA] power=%d", powered);
+}
+
+int app_ultrasonic_begin(u8 cmd, const u8 *data, u8 len)
+{
+    u8 frame[7] = {ULTRA_HEAD, cmd, len};
+    if (pending_cmd)
+        return ULTRA_BUSY;
+    if (!powered)
+        return ULTRA_NOT_READY;
+    if (warming_up)
+    {
+        if (!clock_time_exceed(powered_at, ULTRA_WARMUP_US))
+            return ULTRA_NOT_READY;
+        warming_up = 0;
+    }
+    if ((cmd >= ULTRA_CMD_25K && cmd <= ULTRA_CMD_DUAL && !len) ||
+        ((cmd == ULTRA_CMD_TRANS || cmd == ULTRA_CMD_EMIT) && len == 1 && data && data[0] <= 1) ||
+        ((cmd == ULTRA_CMD_RGB1 || cmd == ULTRA_CMD_RGB2) && len == 3 && data &&
+         (data[0] == 0 || (data[0] <= 2 && data[1] && data[1] <= 7 &&
+                           (data[0] != 2 || (data[2] >= 1 && data[2] <= 50))))))
+    {
+        if (len)
+            memcpy(&frame[3], data, len);
+    }
+    else
+        return ULTRA_BAD_PARAM;
+
+    frame[3 + len] = checksum(frame, 3 + len);
+    rx_head = rx_tail = rx_overflow = reply_len = malformed = 0;
+    /* Re-arm after possible BLE retention sleep, before the module can reply. */
+    soft_uart_init();
+    soft_uart_RxSetFifo(rx_fifo, sizeof(rx_fifo));
+    pending_cmd = cmd;
+    soft_uart_send(frame, 4 + len);
+    sent_at = clock_time();
+    BLE_LOG_D("[ULTRA] TX %02x len=%d data=%02x %02x %02x sum=%02x", cmd, len,
+              len > 0 ? data[0] : 0, len > 1 ? data[1] : 0, len > 2 ? data[2] : 0, frame[3 + len]);
+    return ULTRA_OK;
+}
+
+int app_ultrasonic_poll(u8 *module_status)
+{
+    if (!pending_cmd)
+        return ULTRA_NOT_READY;
+    while (rx_tail != rx_head)
+    {
+        u8 byte = rx_ring[rx_tail];
+        rx_tail = (rx_tail + 1) & ULTRA_RX_MASK;
+        if (!reply_len && byte != ULTRA_HEAD)
+        {
+            malformed = 1;
+            continue;
+        }
+        reply[reply_len++] = byte;
+        u8 legacy_ack = 0;
+#if ULTRA_TRANS_ACK_COMPAT
+        legacy_ack = reply_len >= 2 && pending_cmd == ULTRA_CMD_TRANS && reply[1] == ULTRA_CMD_DUAL;
+#endif
+        /* Legacy firmware changes the CMD byte but computes CHECK with the original CMD. */
+        if ((reply_len == 2 && byte != pending_cmd && !legacy_ack) || (reply_len == 3 && byte != 1) ||
+            (reply_len == 5 &&
+             (byte != (u8)(checksum(reply, 4) + (legacy_ack ? ULTRA_CMD_TRANS - ULTRA_CMD_DUAL : 0)) ||
+              reply[3] > 2)))
+        {
+            malformed = 1;
+            reply_len = (byte == ULTRA_HEAD) ? 1 : 0;
+            continue;
+        }
+        if (reply_len == 5)
+        {
+            app_ultrasonic_cancel();
+            if (module_status)
+                *module_status = reply[3];
+            BLE_LOG_D("[ULTRA] RX %02x %02x %02x %02x %02x", reply[0], reply[1], reply[2], reply[3], reply[4]);
+            return reply[3] == 0 ? ULTRA_OK : ULTRA_REJECTED;
+        }
+    }
+    if (!clock_time_exceed(sent_at, ULTRA_TIMEOUT_US) && !rx_overflow)
+        return ULTRA_BUSY;
+    int rc = malformed || reply_len || rx_overflow ? ULTRA_BAD_REPLY : ULTRA_TIMEOUT;
+    BLE_LOG_D("[ULTRA] cmd=%02x %s", pending_cmd, rc == ULTRA_BAD_REPLY ? "invalid reply" : "timeout (100 ms)");
+    app_ultrasonic_cancel();
+    return rc;
+}
+
+u8 app_ultrasonic_busy(void)
+{
+    return pending_cmd != 0;
+}
+
+static int transact(u8 cmd, const u8 *data, u8 len)
+{
+    int rc = app_ultrasonic_begin(cmd, data, len);
+    if (!rc)
+        do { rc = app_ultrasonic_poll(NULL); } while (rc == ULTRA_BUSY);
+    return rc;
 }
 
 int app_ultrasonic_cmd_no_data(u8 cmd)
 {
-    u8  status;
-    int ret = ultra_txrx(cmd, NULL, 0, &status);
-    if (ret == 0)
-        BLE_LOG_D("[ULTRA] cmd=0x%02x OK st=0x%02x", cmd, status);
-    else
-        BLE_LOG_D("[ULTRA] cmd=0x%02x fail ret=%d", cmd, ret);
-    return ret;
+    return transact(cmd, NULL, 0);
 }
 
 int app_ultrasonic_cmd_1byte(u8 cmd, u8 val)
 {
-    u8  status;
-    int ret = ultra_txrx(cmd, &val, 1, &status);
-    if (ret == 0)
-        BLE_LOG_D("[ULTRA] cmd=0x%02x val=%d OK st=0x%02x", cmd, val, status);
-    else
-        BLE_LOG_D("[ULTRA] cmd=0x%02x val=%d fail ret=%d", cmd, val, ret);
-    return ret;
+    return transact(cmd, &val, 1);
 }
 
 int app_ultrasonic_start_emit(u8 freq_cmd)
 {
-    if (app_ultrasonic_cmd_no_data(freq_cmd) != 0)
-        return -1;
-    if (app_ultrasonic_cmd_1byte(0x04, 1) != 0)
-        return -2;  // 变压器开
-    if (app_ultrasonic_cmd_1byte(0x05, 1) != 0)
-        return -3;  // 发射
-    return 0;
+    int rc = app_ultrasonic_cmd_no_data(freq_cmd);
+    if (!rc)
+        rc = app_ultrasonic_cmd_1byte(ULTRA_CMD_TRANS, 1);
+    if (!rc)
+        rc = app_ultrasonic_cmd_1byte(ULTRA_CMD_EMIT, 1);
+    return rc;
 }
 
 int app_ultrasonic_stop_emit(void)
 {
-    app_ultrasonic_cmd_1byte(0x05, 0);  // 停止发射
-    app_ultrasonic_cmd_1byte(0x04, 0);  // 关闭变压器
-    return 0;
+    int rc = app_ultrasonic_cmd_1byte(ULTRA_CMD_EMIT, 0);
+    int trans_rc = app_ultrasonic_cmd_1byte(ULTRA_CMD_TRANS, 0);
+    return rc ? rc : trans_rc;
 }
