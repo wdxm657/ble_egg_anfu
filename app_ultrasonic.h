@@ -25,6 +25,7 @@
 #define ULTRA_CMD_EMIT  0x05  // 发射控制   (DATA[0]=0停 1发)
 #define ULTRA_CMD_RGB1  0x06
 #define ULTRA_CMD_RGB2  0x07
+#define ULTRA_LOW_BATTERY_PERCENT 15u
 
 enum {
     ULTRA_OK = 0,
@@ -59,6 +60,24 @@ int app_ultrasonic_cmd_no_data(u8 cmd);
  * @return    ULTRA_OK or a negative ULTRA_* error
  */
 int app_ultrasonic_cmd_1byte(u8 cmd, u8 val);
+
+/* RGB1: SOC startup, then software power and Bluetooth connection status. */
+typedef enum {
+    ULTRA_RGB1_SOC_BOOTING,
+    ULTRA_RGB1_SW_OFF_BLE_CONNECTED,
+    ULTRA_RGB1_SW_OFF_BLE_DISCONNECTED,
+    ULTRA_RGB1_SW_ON_BLE_CONNECTED,
+    ULTRA_RGB1_SW_ON_BLE_DISCONNECTED,
+} app_ultrasonic_rgb1_state_t;
+
+/* Call from the main loop: waits up to 100 ms for ACK; returns ULTRA_*.
+ * If another UART request is pending, returns ULTRA_BUSY without sending. */
+int app_ultrasonic_set_rgb1_state(app_ultrasonic_rgb1_state_t state);
+
+/* RGB2: usb_powered is 0 or 1, battery_percent is 0-100 when on battery.
+ * USB is green; on battery, below 15% blinks red, otherwise solid red.
+ * Uses the same ACK and busy behavior as the RGB1 setter. */
+int app_ultrasonic_set_rgb2_power(u8 usb_powered, u8 battery_percent);
 
 /**
  * @brief     完整开启超声波发射流程：设置频率 → 变压器开 → 发射

@@ -10,6 +10,16 @@
 #define ULTRA_TIMEOUT_US 100000u
 #define ULTRA_WARMUP_US 50000u
 #define ULTRA_RX_MASK 31u
+#define ULTRA_LED_BLINK_HZ 2u
+
+enum {
+    ULTRA_LED_SOLID = 1,
+    ULTRA_LED_BLINK = 2,
+    ULTRA_LED_RED = 1u << 0,
+    ULTRA_LED_GREEN = 1u << 1,
+    ULTRA_LED_BLUE = 1u << 2,
+    ULTRA_LED_WHITE = ULTRA_LED_RED | ULTRA_LED_GREEN | ULTRA_LED_BLUE,
+};
 
 /* The SDK reserves four bytes in front of the payload. Buffer at least one
  * full ACK before copying to the ring; the callback also fires after RX idle. */
@@ -187,6 +197,41 @@ int app_ultrasonic_cmd_no_data(u8 cmd)
 int app_ultrasonic_cmd_1byte(u8 cmd, u8 val)
 {
     return transact(cmd, &val, 1);
+}
+
+static int set_led(u8 cmd, u8 color, u8 blink)
+{
+    const u8 data[] = {blink ? ULTRA_LED_BLINK : ULTRA_LED_SOLID,
+                       color, blink ? ULTRA_LED_BLINK_HZ : 0};
+    return transact(cmd, data, sizeof(data));
+}
+
+int app_ultrasonic_set_rgb1_state(app_ultrasonic_rgb1_state_t state)
+{
+    switch (state)
+    {
+    case ULTRA_RGB1_SOC_BOOTING:
+        return set_led(ULTRA_CMD_RGB1, ULTRA_LED_WHITE, 0);
+    case ULTRA_RGB1_SW_OFF_BLE_CONNECTED:
+        return set_led(ULTRA_CMD_RGB1, ULTRA_LED_BLUE, 0);
+    case ULTRA_RGB1_SW_OFF_BLE_DISCONNECTED:
+        return set_led(ULTRA_CMD_RGB1, ULTRA_LED_BLUE, 1);
+    case ULTRA_RGB1_SW_ON_BLE_CONNECTED:
+        return set_led(ULTRA_CMD_RGB1, ULTRA_LED_GREEN, 0);
+    case ULTRA_RGB1_SW_ON_BLE_DISCONNECTED:
+        return set_led(ULTRA_CMD_RGB1, ULTRA_LED_GREEN, 1);
+    default:
+        return ULTRA_BAD_PARAM;
+    }
+}
+
+int app_ultrasonic_set_rgb2_power(u8 usb_powered, u8 battery_percent)
+{
+    if (usb_powered > 1 || (!usb_powered && battery_percent > 100))
+        return ULTRA_BAD_PARAM;
+    if (usb_powered)
+        return set_led(ULTRA_CMD_RGB2, ULTRA_LED_GREEN, 0);
+    return set_led(ULTRA_CMD_RGB2, ULTRA_LED_RED, battery_percent < ULTRA_LOW_BATTERY_PERCENT);
 }
 
 int app_ultrasonic_start_emit(u8 freq_cmd)

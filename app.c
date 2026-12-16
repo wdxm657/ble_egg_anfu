@@ -31,6 +31,7 @@
 #include "app_uart.h"
 #include "app_ctrl.h"
 #include "app_ultrasonic.h"
+#include "app_led.h"
 #include "app_input.h"
 #include "app_adc_mon.h"
 #include "adc.h"
@@ -1119,6 +1120,11 @@ void main_loop(void)
 
     app_input_poll();
     app_adc_mon_poll();
+    /* The first SOC handshake ends the startup indication. Later heartbeat
+     * loss is not a new boot. */
+    app_led_poll(!g_adv_enabled, app_get_power_state(),
+                 (blc_ll_getCurrentState() & BLS_LINK_STATE_CONN) != 0,
+                 app_adc_mon_is_usb_det(), app_adc_mon_get_bat_percent_exact());
 
     // ////////////////////////////////////// PM Process /////////////////////////////////
     if (!app_ultrasonic_busy())

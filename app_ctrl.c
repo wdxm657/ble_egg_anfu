@@ -17,6 +17,7 @@
 #include "app_ctrl.h"
 #include "app_uart.h"
 #include "app_ultrasonic.h"
+#include "app_led.h"
 #include "app_adc_mon.h"
 
 #include "app.h"
@@ -2309,6 +2310,7 @@ static void app_ctrl_handle_ultra_cmd(u8 cmd, u8 seq, const u8 *payload, u16 len
         app_ctrl_ultra_abort(1, 0);
         g_ultra_stop_tick = 0;
         app_ultrasonic_set_power(0);
+        app_led_set_module_power(0);
         app_ctrl_ultra_reply(cmd, seq, CTRL_STATUS_OK, 0);
         return;
     }
@@ -2324,6 +2326,7 @@ static void app_ctrl_handle_ultra_cmd(u8 cmd, u8 seq, const u8 *payload, u16 len
         else
         {
             app_ultrasonic_set_power(1);
+            app_led_set_module_power(1);
             app_ctrl_ultra_reply(cmd, seq, CTRL_STATUS_OK, 0);
         }
         return;
