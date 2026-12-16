@@ -120,9 +120,7 @@ static u8  s_bat_percent;
 static u8  s_bat_percent_inited;
 static u8  s_bat_prev_charging;
 static u32 s_bat_rate_acc_us;
-static u8  s_charge_state_stable;
 static u8  s_usb_det_stable;
-static u8  s_charge_state_cnt;
 static u8  s_usb_det_cnt;
 static s8  s_ntc_temp_c;
 static u8  s_ntc_temp_valid;
@@ -198,12 +196,10 @@ static void app_adc_mon_gpio_debounce(u8 raw, u8 *stable, u8 *cnt)
 
 static void app_adc_mon_charge_gpio_update(void)
 {
-    u8 charge_raw = gpio_read(GPIO_CHARGE_STATE);
     /* egg_anfu: USB_DET(PD0) 低电平=插入, 高电平=拔出
      * 内部统一用 1=插入, 0=拔出, 所以取反 */
     u8 usb_raw = gpio_read(USB_DET) ? 0 : 1;
 
-    app_adc_mon_gpio_debounce(charge_raw, &s_charge_state_stable, &s_charge_state_cnt);
     app_adc_mon_gpio_debounce(usb_raw, &s_usb_det_stable, &s_usb_det_cnt);
 }
 
@@ -314,54 +310,6 @@ static u8 app_adc_mon_bat_percent_apply_rate_limit(u8 target_percent, u8 is_char
     return s_bat_percent;
 }
 
-/* ==================== 温控充电管理 ==================== */
-static void app_adc_mon_temp_charge_manage(void)
-{
-    if (!s_ntc_temp_valid) return;
-
-    /* USB 插入且充电开关开启: >50°C 关充电; USB 插入且开关已关: ≤40°C 恢复 */
-    if (s_usb_det_stable)
-    {
-        if (s_charge_switch_on)
-        {
-            if (s_ntc_temp_c > APP_NTC_CHARGE_OFF_TEMP_C)
-            {
-                s_charge_switch_on = 0;
-                gpio_write(GPIO_CHARGE_EN, 0);
-            }
-        }
-        else if (s_ntc_temp_c <= APP_NTC_CHARGE_ON_TEMP_C)
-        {
-            s_charge_switch_on = 1;
-            gpio_write(GPIO_CHARGE_EN, 1);
-        }
-    }
-
-    /* >70°C 强制关机 */
-    if (s_ntc_temp_c > APP_NTC_POWER_OFF_TEMP_C)
-    {
-        if (s_charge_switch_on)
-        {
-            s_charge_switch_on = 0;
-            gpio_write(GPIO_CHARGE_EN, 0);
-        }
-
-        if (app_get_power_state())
-        {
-            app_set_power_state(0);
-            if (!s_ntc_over70_active)
-            {
-                s_ntc_over70_active = 1;
-                BLE_LOG_D("[ADC_MON] battery temp >70C, forced power off");
-            }
-        }
-    }
-    else
-    {
-        s_ntc_over70_active = 0;
-    }
-}
-
 /* ==================== 单次 ADC 采样 ==================== */
 static u32 app_adc_mon_sample_pin(adc_input_pin_def_e pin)
 {
@@ -397,9 +345,7 @@ void app_adc_mon_init(void)
     s_bat_percent_inited  = 0;
     s_bat_prev_charging   = 0xFF;
     s_bat_rate_acc_us     = 0;
-    s_charge_state_stable = gpio_read(GPIO_CHARGE_STATE);
     s_usb_det_stable      = gpio_read(USB_DET) ? 0 : 1; /* egg_anfu 低=插入, 取反 */
-    s_charge_state_cnt    = 0;
     s_usb_det_cnt         = 0;
     s_ntc_temp_c          = 0;
     s_ntc_temp_valid      = 0;
@@ -505,9 +451,6 @@ void app_adc_mon_poll(void)
         //         BLE_LOG_D("[ADC] bat=%dmV(raw %d lim %d) avg_mv %d ntc=INVALID charge=%d", s_bat_mv, raw,s_bat_percent,mv_bat_avg, is_charging);
         // }
 
-        /* 温控充电管理 */
-        app_adc_mon_temp_charge_manage();
-
         /* 清累加器 */
         s_mv_bat_sum      = 0;
         s_mv_ntc_sum      = 0;
@@ -546,13 +489,13 @@ u8 app_adc_mon_is_usb_det(void)
 
 u8 app_adc_mon_is_charging(void)
 {
-    // 当工作状态为执行中时候固定回复不充电
-    if (get_work_state() == 3)
-    {
-        return 0;
-    }
-    /* CHARGE_STATE(PB7): 充电中为低电平; USB_DET(PD0): 插入为低电平(已取反, s_usb_det_stable=1=插入) */
-    return (s_charge_state_stable == 0 && s_usb_det_stable == 1) ? 1 : 0;
+    // // 当工作状态为执行中时候固定回复不充电
+    // if (get_work_state() == 3)
+    // {
+    //     return 0;
+    // }
+    /* USB_DET(PD0): 插入为低电平(已取反, s_usb_det_stable=1=插入) */
+    return (s_usb_det_stable == 1) ? 1 : 0;
 }
 
 u8 app_adc_mon_is_charge_switch_on(void)

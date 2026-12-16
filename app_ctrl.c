@@ -3,7 +3,7 @@
  *
  * @brief   Application control protocol implementation
  *          - Generic command channel over custom BLE service
- *          - Handles LED control, motor control, configuration, etc.
+ *          - Handles motor control, configuration, etc.
  *
  *******************************************************************************************************/
 

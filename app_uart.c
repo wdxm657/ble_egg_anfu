@@ -323,7 +323,7 @@ static void app_uart_try_parse_one(void)
 
 void app_uart_init(void)
 {
-    // USART initial for SOC communication (PC1:TX, PC0:RX, 9600 8N1)
+    // USART initial for SOC communication (PD1:TX, PD2:RX, 9600 8N1)
     uart_gpio_set(GPIO_SOC_URAT_TX, GPIO_SOC_URAT_RX);
     uart_irq_enable(0, 0);
     uart_reset();

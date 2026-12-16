@@ -26,7 +26,7 @@
 /**
  *  @brief  Feature select in BLE Sample project
  */
-#define FLASH_SIZE_OPTION							FLASH_SIZE_OPTION_128K //very important, user need confirm !!!
+#define FLASH_SIZE_OPTION							FLASH_SIZE_OPTION_512K //very important, user need confirm !!!
 
 // User available flash range (128K device): 0x19000 - 0x1C000(100K-112K)
 #define USER_FLASH_START_ADDR                         0x19000
@@ -67,12 +67,10 @@
  *  @brief  UI Configuration
  */
 #if (TEST_CONN_CURRENT_ENABLE)
-	#define UI_LED_ENABLE          	 				0
 	#define	UI_KEYBOARD_ENABLE						0
 	#define UI_RADAR_ENABLE					0
 	#define UI_STEP_MOTOR_ENABLE					0
 #else
-	#define UI_LED_ENABLE          	 				1
 	#define	UI_KEYBOARD_ENABLE						0
 	#define UI_RADAR_ENABLE							0
 	#define UI_STEP_MOTOR_ENABLE					0
@@ -149,69 +147,44 @@ enum{
 	#define		KB_MAP_FN			KB_MAP_NORMAL
 #endif
 #define EVK 0
-#if(UI_LED_ENABLE)
-	/**
-	 *  @brief  Definition gpio for led
-	 */
-	#if (EVK)
-	#define	GPIO_LED_BLUE  	GPIO_PA4
-	#define	GPIO_LED_GREEN	GPIO_PA5
-	#define	GPIO_LED_WHITE	GPIO_PA6
-	#define	GPIO_LED_RED	GPIO_PA7
-	#define LED_ON_LEVEL 			1 		//gpio output high voltage to turn on led
-
-	#define PA4_FUNC				AS_GPIO
-	#define PA5_FUNC				AS_GPIO
-	#define PA6_FUNC				AS_GPIO
-	#define PA7_FUNC				AS_GPIO
-
-	#define	PA4_OUTPUT_ENABLE		1
-	#define	PA5_OUTPUT_ENABLE		1
-	#define PA6_OUTPUT_ENABLE		1
-	#define	PA7_OUTPUT_ENABLE		1
-	#else
+#if !(EVK)
 	#define	GPIO_SOC_SWITCH         GPIO_PD4  // 输出 SOC电源开关 默认高电平
 	#define PD4_FUNC				AS_GPIO
 	#define PD4_OUTPUT_ENABLE		1
-	#define	GPIO_LED_CHARGE_GREN   GPIO_PC1  // 输出 充电指示绿灯 默认高电平
-	#define PC0_FUNC				AS_GPIO
-	#define PC0_OUTPUT_ENABLE		1
-	#define	GPIO_LED_CHARGE_RED    GPIO_PC0  // 输出 充电指示红灯 默认高电平
-	#define PC1_FUNC          		AS_GPIO
-	#define	PC1_OUTPUT_ENABLE		1
-	#define	GPIO_CHARGE_EN   		GPIO_PB6  // 输出 充电使能 默认高电平
-	#define PB6_FUNC          		AS_GPIO
-	#define	PB6_OUTPUT_ENABLE		1
-	#define	GPIO_NTC_AD_EN		   GPIO_PB5  // 输出 电池温度NTC检测开关 默认高电平
-	#define PB5_FUNC          		AS_GPIO
-	#define	PB5_OUTPUT_ENABLE		1
-	#define	GPIO_ULTAR_EN		   GPIO_PB3  // 输出 超声波开关使能 默认低电平
-	#define PB3_FUNC          		AS_GPIO
-	#define	PB3_OUTPUT_ENABLE		1
+	#define	GPIO_ULT_SWITCH         GPIO_PD0  // 输出 超声波电源开关 默认高电平
+	#define PD0_FUNC				AS_GPIO
+	#define PD0_OUTPUT_ENABLE		1
+	#define	GPIO_HAL_SWITCH         GPIO_PC1  // 输出 霍尔器件开关 默认高电平
+	#define PC1_FUNC				AS_GPIO
+	#define PC1_INPUT_ENABLE		1
+	#define	GPIO_MOTOR_FOR          GPIO_PB7  // 输出 电机正向
+	#define PB7_FUNC				AS_GPIO
+	#define PB7_INPUT_ENABLE		1
+	#define	GPIO_MOTOR_FOR          GPIO_PB6  // 输出 电机反向
+	#define PB6_FUNC				AS_GPIO
+	#define PB6_INPUT_ENABLE		1
+	#define	GPIO_BAT_AD_EN          GPIO_PB0  // 输出 电池电压检测开关 默认高电平
+	#define PB0_FUNC				AS_GPIO
+	#define PB0_INPUT_ENABLE		1
+	#define PA7_FUNC				AS_GPIO
 
-
-	#define	GPIO_NTC_ADC   GPIO_PB4  // ADC输入 电池NTC ADC输入
 	#define	GPIO_BAT_ADC   GPIO_PB2  // ADC输入 电池电压 ADC输入
+	#define	GPIO_MOT_ADC   GPIO_PB3  // ADC输入 电机电压 ADC输入
 
 	#define	GPIO_ULTRA_URAT_TX   GPIO_PD7  // ULTRA串口
 	#define	GPIO_ULTRA_URAT_RX   GPIO_PD6  // ULTRA串口
-	#define	GPIO_SOC_URAT_TX   GPIO_PD1  // SOC串口
-	#define	GPIO_SOC_URAT_RX   GPIO_PD2  // SOC串口
+	#define	GPIO_SOC_URAT_TX     GPIO_PD1  // SOC串口
+	#define	GPIO_SOC_URAT_RX     GPIO_PD2  // SOC串口
 
-
-	#define	GPIO_CHARGE_STATE   GPIO_PB7  // 上拉输入 充电状态 低电平充电中 高电平充满电
-	#define PB7_FUNC          		AS_GPIO
-	#define	PB7_INPUT_ENABLE		1
-	#define	GPIO_KEY		    GPIO_PA7  // 上拉输入 按键 高电平松开 低电平按下
+	#define	GPIO_HALL_IN            GPIO_PC2  // 输入 霍尔检测 
+	#define PC2_FUNC				AS_GPIO
+	#define PC2_INPUT_ENABLE		1
+	#define	GPIO_KEY		        GPIO_PA7  // 上拉输入 按键 高电平松开 低电平按下
 	#define PA7_FUNC          		AS_GPIO
 	#define	PA7_INPUT_ENABLE		1
-	#define	USB_DET		    	GPIO_PD0  // 上拉输入 USB输入检测 低电平插入高电平拔出
-	#define PD0_FUNC          		AS_GPIO
-	#define	PD0_INPUT_ENABLE		1
-
-	#define LED_ON_LEVEL 			1 		//gpio output high voltage to turn on led
-
-	#endif
+	#define	USB_DET		    	    GPIO_PD5  // 上拉输入 USB输入检测 低电平插入高电平拔出
+	#define PD5_FUNC          		AS_GPIO
+	#define	PD5_INPUT_ENABLE		1
 #endif
 #if(UI_STEP_MOTOR_ENABLE)
 #if (EVK)

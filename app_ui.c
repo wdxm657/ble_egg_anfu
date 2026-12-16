@@ -30,62 +30,6 @@
 #include "app_att.h"
 #include "app_ui.h"
 #include "app_ctrl.h"
-#include "app_adc_mon.h"
-
-#define LED_BLINK_INTERVAL_US 500000
-
-static u32 g_led_blink_tick = 0;
-static u8  g_led_blink_on   = 0;
-
-/**
- * @brief     电池状态 LED 指示
- *             - 绿色闪烁(500ms): 充电中
- *             - 绿色常亮:       已充满电 (USB 插入但不在充电)
- *             - 红色闪烁(500ms): 电量不足 (< 15%)
- *             - 两灯灭:         正常待机/放电
- * @param[in] none
- * @return    none
- */
-void app_ui_led_task(void)
-{
-#if (UI_LED_ENABLE)
-    u32 now = clock_time();
-
-    /* 500ms 闪烁定时器 */
-    if (clock_time_exceed(g_led_blink_tick, LED_BLINK_INTERVAL_US))
-    {
-        g_led_blink_tick = now;
-        g_led_blink_on   = !g_led_blink_on;
-    }
-
-    u8 charging    = app_adc_mon_is_charging();
-    u8 bat_percent = app_adc_mon_get_bat_percent_exact();
-
-    if (charging)
-    {
-        /* 充电中 → 红色常亮 */
-        gpio_write(GPIO_LED_CHARGE_GREN, !LED_ON_LEVEL);
-        gpio_write(GPIO_LED_CHARGE_RED,  LED_ON_LEVEL);
-    }
-    else if (bat_percent > 80)
-    {
-        gpio_write(GPIO_LED_CHARGE_GREN, LED_ON_LEVEL);
-        gpio_write(GPIO_LED_CHARGE_RED,  !LED_ON_LEVEL);
-    }
-    else if (bat_percent < 15)
-    {
-        /* 电量不足 → 红色闪烁 */
-        gpio_write(GPIO_LED_CHARGE_GREN, !LED_ON_LEVEL);
-        gpio_write(GPIO_LED_CHARGE_RED,  g_led_blink_on ? LED_ON_LEVEL : !LED_ON_LEVEL);
-    }
-    else
-    {
-        /* 常规放电 → 两灯灭 */
-        gpio_write(GPIO_LED_CHARGE_GREN, !LED_ON_LEVEL);
-        gpio_write(GPIO_LED_CHARGE_RED,  !LED_ON_LEVEL);
-    }
-#endif
-}
 
 #if (UI_KEYBOARD_ENABLE)
 
@@ -227,10 +171,6 @@ void app_get_firmware_version(void)
  */
 void app_enter_ota_mode(void)
 {
-#if (UI_LED_ENABLE)
-    gpio_write(GPIO_LED_BLUE, 1);
-    gpio_write(GPIO_LED_GREEN, 1);
-#endif
     ota_is_working = 1;
     LOG_D("[APP][OTA] Enter OTA mode");
 }
@@ -243,28 +183,7 @@ void app_enter_ota_mode(void)
  */
 void app_ota_result(int result)
 {
-#if (0)  // this is only for debug, should disable in mass production code
-    if (result == OTA_SUCCESS)
-    {  // OTA success
-        gpio_write(GPIO_LED_BLUE, 0);
-        sleep_us(1000000);  // led off for 1 second
-        gpio_write(GPIO_LED_BLUE, 1);
-        sleep_us(1000000);  // led on for 1 second
-    }
-    else
-    {  // OTA fail
-
-#if 0  // this is only for debug, can not use this in application code
-			irq_disable();
-
-			while(1)
-			{
-				gpio_toggle(GPIO_LED_BLUE);
-				sleep_us(1000000);  //led on for 1 second
-			}
-#endif
-    }
-#endif
+    (void)result;
 }
 
 #endif

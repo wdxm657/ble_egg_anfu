@@ -172,9 +172,6 @@ void task_connect(u8 e, u8 *p, int n)
     latest_user_event_tick     = clock_time();
     device_in_connection_state = 1;
 #endif
-#if (UI_LED_ENABLE)
-    LOG_D("[APP][CONN] Connect request");
-#endif
     g_ble_connected = 1;
     u8 linked = 1;
     app_uart_send_cmd(UART_SOC_BT_LINK_NOTIFY, &linked, 1, NULL);
@@ -213,9 +210,6 @@ void task_terminate(u8 e, u8 *p, int n)  //*p is terminate reason
     {
         sendTerminate_before_enterDeep = 2;
     }
-#endif
-#if (UI_LED_ENABLE)
-    LOG_D("[APP][TERMINATE] Terminate request");
 #endif
     advertise_begin_tick = clock_time();
 }
@@ -261,17 +255,17 @@ static void app_request_deep_sleep(void)
     {
         app_adc_mon_bat_percent_save_to_flash();
         cpu_set_gpio_wakeup(USB_DET, Level_Low, 1);
-        gpio_setup_up_down_resistor(GPIO_CHARGE_EN, PM_PIN_PULLUP_10K);
+        gpio_setup_up_down_resistor(USB_DET, PM_PIN_PULLUP_10K);
         cpu_set_gpio_wakeup(GPIO_KEY, Level_Low, 1);
         gpio_setup_up_down_resistor(GPIO_KEY, PM_PIN_PULLUP_10K);
 
-        gpio_write(GPIO_SOC_SWITCH, !LED_ON_LEVEL);
+        gpio_write(GPIO_SOC_SWITCH, 0);
         gpio_setup_up_down_resistor(GPIO_SOC_SWITCH, PM_PIN_PULLDOWN_100K);
-        gpio_write(GPIO_LED_CHARGE_GREN, !LED_ON_LEVEL);
-        gpio_write(GPIO_LED_CHARGE_RED, !LED_ON_LEVEL);
-        gpio_write(GPIO_NTC_AD_EN, 0);
-        // SOC端配置ADC开关
-        // gpio_write(V_BAT_CON, 0);
+        gpio_write(GPIO_ULT_SWITCH, 0);
+        gpio_write(GPIO_HAL_SWITCH, 0);
+        gpio_write(GPIO_PB7, 0);
+        gpio_write(GPIO_PB6, 0);
+        gpio_write(GPIO_BAT_AD_EN, 0);
 
         LOG_D("deep sleep no conn");
         cpu_sleep_wakeup(DEEPSLEEP_MODE, PM_WAKEUP_PAD, 0);
@@ -459,15 +453,6 @@ _attribute_ram_code_ void user_battery_power_check(u16 alarm_vol_mv)
     }
     else
     {
-#if (UI_LED_ENABLE)  // led indicate
-        for (int k = 0; k < 3; k++)
-        {
-            gpio_write(GPIO_LED_BLUE, LED_ON_LEVEL);
-            sleep_us(200000);
-            gpio_write(GPIO_LED_BLUE, !LED_ON_LEVEL);
-            sleep_us(200000);
-        }
-#endif
         if (analog_read(USED_DEEP_ANA_REG) & LOW_BATT_FLG)
         {
             LOG_D("[APP][BAT] The battery voltage is lower than %dmV, shut down!!!", (alarm_vol_mv + 200));
@@ -695,57 +680,55 @@ int controller_event_callback(u32 h, u8 *p, int n)
 _attribute_no_inline_ void user_init_normal(void)
 {
     //////////////////////////// personal hardware Initialization  Begin //////////////////////////////////
-    app_uart_init();
-    app_ctrl_init();
-
-    // GPIO init — 根据 app_config.h 引脚定义（EVK=0, UI_LED_ENABLE=1）
-#if (UI_LED_ENABLE)
+    // GPIO init — 按 app_config.h 当前板级 IO 定义配置
 #if !(EVK)
-    /* 输出引脚初始化 */
+    /* SOC 电源开关：先保持关闭，再给 SOC 上电 */
     gpio_set_func(GPIO_SOC_SWITCH, PD4_FUNC);
     gpio_set_output_en(GPIO_SOC_SWITCH, PD4_OUTPUT_ENABLE);
-    gpio_write(GPIO_SOC_SWITCH, !LED_ON_LEVEL);
+    gpio_write(GPIO_SOC_SWITCH, 0);
     sleep_ms(1000);
-    gpio_write(GPIO_SOC_SWITCH, LED_ON_LEVEL);
+    gpio_write(GPIO_SOC_SWITCH, 1);
 
-    gpio_set_func(GPIO_LED_CHARGE_GREN, PC0_FUNC);
-    gpio_set_output_en(GPIO_LED_CHARGE_GREN, PC0_OUTPUT_ENABLE);
-    gpio_write(GPIO_LED_CHARGE_GREN, LED_ON_LEVEL);        // 充电绿灯默认灭
+    /* 外设电源与控制输出 */
+    gpio_set_func(GPIO_ULT_SWITCH, PD0_FUNC);
+    gpio_set_output_en(GPIO_ULT_SWITCH, PD0_OUTPUT_ENABLE);
+    gpio_write(GPIO_ULT_SWITCH, 1);                         // 超声波模块电源默认开启
 
-    gpio_set_func(GPIO_LED_CHARGE_RED, PC1_FUNC);
-    gpio_set_output_en(GPIO_LED_CHARGE_RED, PC1_OUTPUT_ENABLE);
-    gpio_write(GPIO_LED_CHARGE_RED, LED_ON_LEVEL);          // 充电红灯默认灭
+    gpio_set_func(GPIO_HAL_SWITCH, PC1_FUNC);
+    gpio_set_output_en(GPIO_HAL_SWITCH, 1);
+    gpio_set_input_en(GPIO_HAL_SWITCH, 0);
+    gpio_write(GPIO_HAL_SWITCH, 1);                         // 霍尔器件电源默认开启
 
-    gpio_set_func(GPIO_CHARGE_EN, PB6_FUNC);
-    gpio_set_output_en(GPIO_CHARGE_EN, PB6_OUTPUT_ENABLE);
-    gpio_write(GPIO_CHARGE_EN, 1);                          // 充电使能默认开启
+    gpio_set_func(GPIO_PB7, PB7_FUNC);
+    gpio_set_output_en(GPIO_PB7, 1);
+    gpio_set_input_en(GPIO_PB7, 0);
+    gpio_write(GPIO_PB7, 0);                                // 电机正向默认关闭
 
-    gpio_set_func(GPIO_NTC_AD_EN, PB5_FUNC);
-    gpio_set_output_en(GPIO_NTC_AD_EN, PB5_OUTPUT_ENABLE);
-    gpio_write(GPIO_NTC_AD_EN, 1);                          // NTC 检测默认开启
+    gpio_set_func(GPIO_PB6, PB6_FUNC);
+    gpio_set_output_en(GPIO_PB6, 1);
+    gpio_set_input_en(GPIO_PB6, 0);
+    gpio_write(GPIO_PB6, 0);                                // 电机反向默认关闭
 
-    // gpio_set_func(GPIO_BAT_AD_EN, PBx_FUNC);
-    // gpio_set_output_en(GPIO_BAT_AD_EN, PBx_OUTPUT_ENABLE);
-    // gpio_write(GPIO_BAT_AD_EN, 1);                          // BAT 检测默认开启
-    
-    gpio_set_func(GPIO_ULTAR_EN, PB3_FUNC);
-    gpio_set_output_en(GPIO_ULTAR_EN, PB3_OUTPUT_ENABLE);
-    gpio_write(GPIO_ULTAR_EN, 0);                           // 超声波默认关闭
+    gpio_set_func(GPIO_BAT_AD_EN, PB0_FUNC);
+    gpio_set_output_en(GPIO_BAT_AD_EN, 1);
+    gpio_set_input_en(GPIO_BAT_AD_EN, 0);
+    gpio_write(GPIO_BAT_AD_EN, 1);                          // 电池电压检测默认开启
 
     /* 输入引脚初始化 */
-    gpio_set_func(GPIO_CHARGE_STATE, PB7_FUNC);           // 充电状态检测
-    gpio_set_input_en(GPIO_CHARGE_STATE, PB7_INPUT_ENABLE);
-    gpio_setup_up_down_resistor(GPIO_CHARGE_STATE, PM_PIN_PULLUP_10K);
+    gpio_set_func(GPIO_HALL_IN, PC2_FUNC);
+    gpio_set_input_en(GPIO_HALL_IN, PC2_INPUT_ENABLE);
 
-    gpio_set_func(USB_DET, PD0_FUNC);                     // USB插入检测
-    gpio_set_input_en(USB_DET, PD0_INPUT_ENABLE);
+    gpio_set_func(USB_DET, PD5_FUNC);
+    gpio_set_input_en(USB_DET, PD5_INPUT_ENABLE);
     gpio_setup_up_down_resistor(USB_DET, PM_PIN_PULLUP_10K);
 
-    gpio_set_func(GPIO_KEY, PD0_FUNC);                     // 按键检测
-    gpio_set_input_en(GPIO_KEY, PD0_INPUT_ENABLE);
+    gpio_set_func(GPIO_KEY, PA7_FUNC);
+    gpio_set_input_en(GPIO_KEY, PA7_INPUT_ENABLE);
     gpio_setup_up_down_resistor(GPIO_KEY, PM_PIN_PULLUP_10K);
 #endif
-#endif
+    /* IO 与 SOC 电源稳定后再启动串口，再注册依赖串口的控制回调 */
+    app_uart_init();
+    app_ctrl_init();
 #if (PM_DEEPSLEEP_ENABLE)
     key_sleep_enable_tick = clock_time();
 #endif
@@ -1137,9 +1120,6 @@ void main_loop(void)
     app_input_poll();
     app_adc_mon_poll();
 
-#if (UI_LED_ENABLE)
-    app_ui_led_task();
-#endif
     // ////////////////////////////////////// PM Process /////////////////////////////////
     blt_pm_proc();
 }

@@ -33,7 +33,7 @@ static volatile u8  g_ultra_rx_count;
 
 void app_ultrasonic_set_power(u8 on)
 {
-    gpio_write(GPIO_ULTAR_EN, on ? 1 : 0);
+    gpio_write(GPIO_ULT_SWITCH, on ? 1 : 0);
     if (!on)
     {
         // 串口IO耗电的话在这边测试
