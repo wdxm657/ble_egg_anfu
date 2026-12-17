@@ -2,14 +2,31 @@ import argparse
 import asyncio
 import datetime
 import queue
+import struct
 import sys
 import threading
 import uuid
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Dict, Optional, Set, Tuple
 
 from bleak import BleakClient
 from PyQt5 import QtCore, QtGui, QtWidgets
+
+OTA_DATA_RAW_BYTES = bytes.fromhex("12 2b 0d 0c 0b 0a 09 08 07 06 05 04 03 02 01 00")
+CMD_OTA_START = 0xFF01
+CMD_OTA_END = 0xFF02
+OTA_CHUNK_SIZE = 16
+OTA_BATCH_SIZE = 16
+OTA_BATCH_PAUSE_S = 0.002
+OTA_READ_TIMEOUT_S = 30
+OTA_SDK_ROOT = (
+    Path(r"\\wsl.localhost\Ubuntu-22.04\home\xh\code\project\telink_b80_sdk")
+    if sys.platform == "win32" else Path(__file__).resolve().parents[3]
+)
+OTA_FIRMWARE_PATH = (
+    OTA_SDK_ROOT / "cmake_builds" / "tc_ble_simple_b80_sdk" / "TC32-GCC_Toolchain" / "b80_ble_egg_anfu.bin"
+)
 
 CTRL_PROTO_VERSION = 0x01
 CTRL_MSG_TYPE_CMD = 0x01
@@ -241,6 +258,30 @@ def _find_char(client, candidates: Set[int]):
     return None
 
 
+def load_ota_firmware(path: str) -> bytes:
+    firmware = Path(path).read_bytes()
+    if (
+        len(firmware) < 0x24
+        or firmware[8:12] != b"KNLT"
+        or struct.unpack_from("<I", firmware, 0x18)[0] != len(firmware)
+        or (len(firmware) - 4) % OTA_CHUNK_SIZE
+    ):
+        raise ValueError("固件格式无效，请选择带 CRC32 尾部的 Telink BIN")
+    if (len(firmware) + OTA_CHUNK_SIZE - 1) // OTA_CHUNK_SIZE > 0xFF00:
+        raise ValueError("固件包数超出 OTA 索引范围")
+    return firmware
+
+
+def build_ota_data_packet(index: int, chunk: bytes) -> bytes:
+    data = struct.pack("<H", index) + chunk.ljust(OTA_CHUNK_SIZE, b"\xff")
+    crc = 0xFFFF
+    for byte in data:
+        crc ^= byte
+        for _ in range(8):
+            crc = (crc >> 1) ^ (0xA001 if crc & 1 else 0)
+    return data + struct.pack("<H", crc)
+
+
 async def _bleak_ensure_gatt_ready(client) -> None:
     gs = getattr(client, "get_services", None)
     if gs and callable(gs):
@@ -264,6 +305,9 @@ class BleController:
         self.disconnect_req = threading.Event()
         self.connected = False
         self.seq = 0
+        self._ota_lock = threading.Lock()
+        self._ota_request: Optional[Tuple[str, int]] = None
+        self._ota_state = (False, 0, "等待选择固件")
         self._chunk_sessions: Dict[int, Dict[str, object]] = {}
         self._bat_percent = 0
         self._charging = 0
@@ -298,6 +342,83 @@ class BleController:
                 self._log("[ULTRA] 请先连接设备")
                 return
         self.cmd_q.put((cmd_id, payload, desc, epoch))
+
+    def ota_state(self) -> Tuple[bool, int, str]:
+        with self._ota_lock:
+            return self._ota_state
+
+    def start_ota(self, path: str) -> bool:
+        with self._ota_lock:
+            if not self.connected or self._ota_state[0]:
+                return False
+            self._ota_request = (path, self._conn_epoch)
+            self._ota_state = (True, 0, "正在准备升级")
+            return True
+
+    def _set_ota_state(self, active: bool, percent: int, message: str) -> None:
+        with self._ota_lock:
+            self._ota_state = (active, percent, message)
+        if not active:
+            self._log(f"[OTA] {message}")
+
+    async def _send_ota(self, client, ota_char, path: str, write_lock: asyncio.Lock) -> None:
+        percent = 0
+        try:
+            if ota_char is None:
+                raise RuntimeError("设备没有 OTA 特征值")
+            firmware = await asyncio.get_running_loop().run_in_executor(None, load_ota_firmware, path)
+            total = (len(firmware) + OTA_CHUNK_SIZE - 1) // OTA_CHUNK_SIZE
+            crc32 = struct.unpack_from("<I", firmware, len(firmware) - 4)[0]
+            self._log(f"[OTA] 固件 {Path(path).name}，{len(firmware)} 字节，{total} 包，CRC32=0x{crc32:08X}")
+
+            async def write(pdu: bytes) -> None:
+                async with write_lock:
+                    await client.write_gatt_char(ota_char, pdu, response=False)
+
+            self._log("[OTA] 发送 OTA_START (0xFF01)")
+            await write(struct.pack("<H", CMD_OTA_START))
+            await asyncio.sleep(1.0)
+
+            loop = asyncio.get_running_loop()
+            data_start = loop.time()
+            for index in range(total):
+                offset = index * OTA_CHUNK_SIZE
+                await write(build_ota_data_packet(index, firmware[offset : offset + OTA_CHUNK_SIZE]))
+                sent = index + 1
+                next_percent = min(99, sent * 100 // total)
+                if next_percent != percent:
+                    percent = next_percent
+                    self._set_ota_state(True, percent, f"已提交 {sent}/{total} 个数据包")
+                if sent < total and sent % OTA_BATCH_SIZE == 0:
+                    await asyncio.sleep(OTA_BATCH_PAUSE_S)
+
+            data_done = loop.time()
+            self._set_ota_state(True, 99, "等待 OTA 特征值读取返回")
+            self._log(f"[OTA] 数据提交完成，耗时 {data_done - data_start:.3f}s，发起 OTA 特征值读取")
+            await asyncio.wait_for(
+                client.read_gatt_char(ota_char, use_cached=False), timeout=OTA_READ_TIMEOUT_S
+            )
+            self._log(f"[OTA] 特征值读取完成，耗时 {loop.time() - data_done:.3f}s")
+
+            last_index = total - 1
+            self._log(f"[OTA] 发送 OTA_END (0xFF02)，末包索引 0x{last_index:04X}")
+            end_pdu = struct.pack("<HHH", CMD_OTA_END, last_index, last_index ^ 0xFFFF)
+            try:
+                await write(end_pdu)
+            except Exception:
+                if not client.is_connected:
+                    raise
+                self._log("[OTA] OTA_END 写入失败，重试一次")
+                await asyncio.sleep(0.5)
+                await write(end_pdu)
+            self._set_ota_state(False, 100, "OTA_END 已提交，请重连设备确认固件版本")
+        except asyncio.TimeoutError:
+            self._set_ota_state(False, percent, "OTA 操作超时")
+        except asyncio.CancelledError:
+            self._set_ota_state(False, percent, "BLE 已断开，OTA 流程结束")
+            raise
+        except Exception as ex:
+            self._set_ota_state(False, percent, f"OTA 中断：{ex}")
 
     def _run_loop(self) -> None:
         asyncio.run(self._worker())
@@ -593,29 +714,51 @@ class BleController:
                     else:
                         self._log("[BLE] Battery 特征未找到")
 
+                    ota_char = _find_char(client, _uuid_candidates(OTA_DATA_RAW_BYTES))
+                    write_lock = asyncio.Lock()
+                    ota_task = None
                     self._conn_epoch += 1
                     self.connected = True
                     self._log("[BLE] connected")
-                    while client.is_connected and not self.stop_event.is_set():
-                        if self.disconnect_req.is_set():
-                            self.disconnect_req.clear()
-                            self._log("[BLE] disconnect requested")
-                            break
-                        try:
-                            cmd_id, payload, desc, epoch = self.cmd_q.get_nowait()
-                            if epoch is not None and epoch != self._conn_epoch:
-                                continue  # Do not replay a hardware test after reconnecting.
-                            seq = self.seq & 0xFF
-                            self.seq = (self.seq + 1) & 0xFF
-                            frame = build_ctrl_cmd_frame(cmd_id, seq, payload)
-                            await client.write_gatt_char(rx_char, frame, response=False)
-                            self._log(
-                                f"[SEND] {desc} cmd={CMD_NAME.get(cmd_id, hex(cmd_id))} seq={seq} len={len(payload)} payload={payload.hex()}"
-                            )
-                        except queue.Empty:
-                            pass
-                        await asyncio.sleep(0.05)
-                    self.connected = False
+                    try:
+                        while client.is_connected and not self.stop_event.is_set():
+                            if self.disconnect_req.is_set():
+                                self.disconnect_req.clear()
+                                self._log("[BLE] disconnect requested")
+                                break
+                            with self._ota_lock:
+                                request, self._ota_request = self._ota_request, None
+                            if request is not None:
+                                path, epoch = request
+                                if epoch == self._conn_epoch:
+                                    ota_task = asyncio.create_task(self._send_ota(client, ota_char, path, write_lock))
+                                else:
+                                    self._set_ota_state(False, 0, "OTA 请求所属连接已断开")
+                            try:
+                                cmd_id, payload, desc, epoch = self.cmd_q.get_nowait()
+                                if epoch is not None and epoch != self._conn_epoch:
+                                    continue  # Do not replay a hardware test after reconnecting.
+                                seq = self.seq & 0xFF
+                                self.seq = (self.seq + 1) & 0xFF
+                                frame = build_ctrl_cmd_frame(cmd_id, seq, payload)
+                                async with write_lock:
+                                    await client.write_gatt_char(rx_char, frame, response=False)
+                                self._log(
+                                    f"[SEND] {desc} cmd={CMD_NAME.get(cmd_id, hex(cmd_id))} seq={seq} len={len(payload)} payload={payload.hex()}"
+                                )
+                            except queue.Empty:
+                                pass
+                            await asyncio.sleep(0.05)
+                    finally:
+                        with self._ota_lock:
+                            self.connected = False
+                            pending_ota = self._ota_request is not None
+                            self._ota_request = None
+                        if pending_ota:
+                            self._set_ota_state(False, 0, "BLE 已断开，未开始升级")
+                        if ota_task is not None and not ota_task.done():
+                            ota_task.cancel()
+                            await asyncio.gather(ota_task, return_exceptions=True)
                     try:
                         await client.stop_notify(tx_char)
                         if log_char:
@@ -656,6 +799,25 @@ class MainWindow(QtWidgets.QWidget):
         self.lbl_charging = QtWidgets.QLabel("")
         conn.addWidget(self.lbl_charging)
         root.addLayout(conn)
+
+        ota_box = QtWidgets.QGroupBox("固件 OTA")
+        ota_row = QtWidgets.QHBoxLayout(ota_box)
+        self.ota_path = QtWidgets.QLineEdit(str(OTA_FIRMWARE_PATH))
+        self.ota_path.setPlaceholderText("选择安抚蛋固件 BIN")
+        self.ota_path.setReadOnly(True)
+        btn_ota_file = QtWidgets.QPushButton("选择固件")
+        btn_ota_file.clicked.connect(self._select_ota_firmware)
+        self.btn_ota_start = QtWidgets.QPushButton("开始升级")
+        self.btn_ota_start.setEnabled(False)
+        self.btn_ota_start.clicked.connect(self._start_ota)
+        self.ota_progress = QtWidgets.QProgressBar()
+        self.ota_status = QtWidgets.QLabel("等待选择固件")
+        ota_row.addWidget(self.ota_path, 2)
+        ota_row.addWidget(btn_ota_file)
+        ota_row.addWidget(self.btn_ota_start)
+        ota_row.addWidget(self.ota_progress, 1)
+        ota_row.addWidget(self.ota_status)
+        root.addWidget(ota_box)
 
         grid = QtWidgets.QGridLayout()
         root.addLayout(grid)
@@ -907,6 +1069,17 @@ class MainWindow(QtWidgets.QWidget):
         root.addWidget(btn_clear, 0)
         root.addWidget(self.log, 1)
 
+    def _select_ota_firmware(self) -> None:
+        path, _ = QtWidgets.QFileDialog.getOpenFileName(
+            self, "选择安抚蛋固件", self.ota_path.text(), "Telink 固件 (*.bin)"
+        )
+        if path:
+            self.ota_path.setText(path)
+
+    def _start_ota(self) -> None:
+        if self.ctrl.start_ota(self.ota_path.text()):
+            self.btn_ota_start.setEnabled(False)
+
     def _setup_timer(self) -> None:
         self.timer = QtCore.QTimer(self)
         self.timer.setInterval(80)
@@ -1055,6 +1228,10 @@ class MainWindow(QtWidgets.QWidget):
             self._send(CTRL_CMD_REWARD_FLAG_GET, b"", "REWARD_FLAG_GET")
         self._conn_prev = now_conn
         self.status.setText("已连接" if now_conn else "未连接")
+        ota_active, ota_percent, ota_message = self.ctrl.ota_state()
+        self.btn_ota_start.setEnabled(now_conn and not ota_active and bool(self.ota_path.text()))
+        self.ota_progress.setValue(ota_percent)
+        self.ota_status.setText(ota_message)
         # 每 tick 刷新电池显示
         bat = getattr(self.ctrl, '_bat_percent', 0)
         chg = getattr(self.ctrl, '_charging', 0)

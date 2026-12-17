@@ -1114,7 +1114,11 @@ void main_loop(void)
     app_input_poll();
     /* The first SOC handshake ends the startup indication. Later heartbeat
      * loss is not a new boot. */
-    app_led_poll(!g_adv_enabled, app_get_power_state(),
+    u8 ota_active = 0;
+#if (BLE_OTA_SERVER_ENABLE)
+    ota_active = ota_is_working != 0;
+#endif
+    app_led_poll(ota_active, !g_adv_enabled, app_get_power_state(),
                  (blc_ll_getCurrentState() & BLS_LINK_STATE_CONN) != 0,
                  app_adc_mon_is_usb_det(), app_adc_mon_get_bat_percent_exact());
 

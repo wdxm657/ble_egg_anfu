@@ -210,6 +210,8 @@ int app_ultrasonic_set_rgb1_state(app_ultrasonic_rgb1_state_t state)
 {
     switch (state)
     {
+    case ULTRA_RGB1_OTA_ACTIVE:
+        return set_led(ULTRA_CMD_RGB1, ULTRA_LED_WHITE, 1);
     case ULTRA_RGB1_SOC_BOOTING:
         return set_led(ULTRA_CMD_RGB1, ULTRA_LED_WHITE, 0);
     case ULTRA_RGB1_SW_OFF_BLE_CONNECTED:

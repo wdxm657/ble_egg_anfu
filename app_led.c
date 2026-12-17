@@ -38,14 +38,16 @@ static void record_result(led_state_t *led, u8 desired, int result)
     led->applied = result == ULTRA_OK ? desired : LED_UNKNOWN;
 }
 
-void app_led_poll(u8 soc_starting, u8 software_on, u8 ble_connected,
+void app_led_poll(u8 ota_active, u8 soc_starting, u8 software_on, u8 ble_connected,
                   u8 usb_powered, u8 battery_percent)
 {
     if (!module_powered || app_ultrasonic_busy())
         return;
 
     app_ultrasonic_rgb1_state_t state1;
-    if (soc_starting)
+    if (ota_active)
+        state1 = ULTRA_RGB1_OTA_ACTIVE;
+    else if (soc_starting)
         state1 = ULTRA_RGB1_SOC_BOOTING;
     else if (software_on)
         state1 = ble_connected ? ULTRA_RGB1_SW_ON_BLE_CONNECTED : ULTRA_RGB1_SW_ON_BLE_DISCONNECTED;

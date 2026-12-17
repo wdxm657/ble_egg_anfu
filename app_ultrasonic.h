@@ -68,6 +68,7 @@ typedef enum {
     ULTRA_RGB1_SW_OFF_BLE_DISCONNECTED,
     ULTRA_RGB1_SW_ON_BLE_CONNECTED,
     ULTRA_RGB1_SW_ON_BLE_DISCONNECTED,
+    ULTRA_RGB1_OTA_ACTIVE,
 } app_ultrasonic_rgb1_state_t;
 
 /* Call from the main loop: waits up to 100 ms for ACK; returns ULTRA_*.

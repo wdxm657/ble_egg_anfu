@@ -40,7 +40,7 @@
 #define REWARD_FLAG_FLASH_MAGIC                       0x52465744u  /* "RWFD" */
 
 #define BLE_APP_SECURITY_ENABLE      				0
-#define	BLE_OTA_SERVER_ENABLE						0
+#define	BLE_OTA_SERVER_ENABLE						1
 #define	BLE_HID_SERVER_ENABLE						0
 #define TEST_CONN_CURRENT_ENABLE					0		//test connection current, disable UI to have a pure power
 #define SAVE_RAM_CODE_ENABLE						0			//Enable it if need save RAM code.

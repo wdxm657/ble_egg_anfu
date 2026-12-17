@@ -161,7 +161,7 @@ _attribute_data_retention_ int ota_is_working = 0;
 
 void app_get_firmware_version(void)
 {
-    LOG_D("[APP][OTA] Get firmware version");
+    BLE_LOG_D("[APP][OTA] Get firmware version");
 }
 
 /**
@@ -172,7 +172,7 @@ void app_get_firmware_version(void)
 void app_enter_ota_mode(void)
 {
     ota_is_working = 1;
-    LOG_D("[APP][OTA] Enter OTA mode");
+    BLE_LOG_D("[APP][OTA] Enter OTA modes");
 }
 
 /**
@@ -183,7 +183,11 @@ void app_enter_ota_mode(void)
  */
 void app_ota_result(int result)
 {
-    (void)result;
+    BLE_LOG_D("[APP][OTA] OTA RESULT %d", result);
+    if (result != OTA_SUCCESS)
+    {
+        ota_is_working = 0;
+    }
 }
 
 #endif
